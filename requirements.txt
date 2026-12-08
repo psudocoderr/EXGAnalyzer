@@ -1,6 +1,6 @@
 pyserial>=3.5
 numpy>=1.24
-scipy>=1.10
-pandas>=2.0
+scipy>=1.11
 matplotlib>=3.7
-websocket-client>=1.6
+# tests only
+pytest>=7
