@@ -1,5 +1,5 @@
 // Host-side mock of the few Arduino-ESP32 APIs the v8 sketch uses.
-// Lets tests compile the *unmodified* .ino with g++ and run it on a PC:
+// Lets tests compile the *unmodified* exg_reader.ino with g++ and run it on a PC:
 //   - analogReadMilliVolts() replays a simulated analog waveform (+ ADC noise,
 //     1 mV quantisation, 0..3100 mV pin range),
 //   - Serial writes to a file descriptor (stdout or a pseudo-terminal),
@@ -74,6 +74,7 @@ class MockSerial {
     return 0;
   }
   int read() { if (!available()) return -1; int c = pending_; pending_ = -1; return c; }
+  size_t println(double v, int digits = 2) { return printf("%.*f\n", digits, v); }
   int printf(const char *fmt, ...) __attribute__((format(printf, 2, 3))) {
     char buf[512];
     va_list ap; va_start(ap, fmt);

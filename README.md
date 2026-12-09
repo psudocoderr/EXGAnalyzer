@@ -7,74 +7,80 @@ record and analyse the signal (filtering, FFT, spectrograms).
 
 > **Experimental.** Research/educational project, not a medical device.
 
-## Repository layout
+## Branch `simple-baseline`
 
-Each commit on `main` is one self-contained version: the tree holds only that
-version's firmware and scripts. Older versions are reachable via their tags
-(`git checkout v3`).
+The smallest working pipeline, with a reference baseline from a public EEG dataset:
 
-| Path | Contents |
-|------|----------|
-| `firmware/BioSignal-Recorder-v8/` | Current sketch: ESP32 + BioAmp EXG Pill on GPIO35. Exact mains-locked clock (500 Hz for 50 Hz mains), 4× oversampling, calibrated mV, sequence numbers, clipping stats, live hum-filtered column. |
-| `recorder/recorder.py` | Captures the serial stream to CSV, with a live quality line (hum, clipping, ADC headroom, lost samples). `--check` only monitors. |
-| `recorder/analyzer.py` | Post analysis: raw, filtered, FFT, PSD, band powers (delta to gamma), spectrogram. Also opens EDF files. |
-| `recorder/exg_dsp.py` | Shared loading / filtering / spectral code. |
-| `tools/` | `validate_dataset.py` (public-dataset validation), `bioamp_sim.py` (analog + firmware model), `design_firmware_filters.py`. |
-| `tests/` | `pytest` suite, including a host build of the firmware and an end-to-end run over a pseudo-terminal. |
-| `docs/HARDWARE.md` | **Read before wiring**: 5 V supply, divider, gain ("PGA") tuning, mains-hum checklist, clipping. |
-| `docs/validation/` | Validation results on the EEGMMIDB dataset. |
-| `data/` | Recorded sessions (gitignored, local only). See [data/README.md](data/README.md). |
+| Step | File | What it does |
+|---|---|---|
+| 1. Read | `firmware/exg_reader/exg_reader.ino` (ESP32, ~50 lines) | Reads the BioAmp EXG Pill on GPIO35 and prints one value per line (pin millivolts) at exactly 10 × mains (500 Hz). Clipping is prevented by the wiring and gain, below. |
+| 2. Record | `recorder/recorder.py` | Saves the serial stream to CSV. Prints the ADC range once per second and warns on clipping or a wrong idle level. |
+| 3. Analyse | `recorder/analyzer.py` | Basic filtering (mains notch + harmonics, 0.5–45 Hz band-pass). Plots raw, filtered, FFT and band powers, and compares the band powers with the baseline. |
+| Baseline | `baseline/make_baseline.py` → `baseline/eegmmidb_baseline.json` | Eyes-open / eyes-closed band-power percentiles from 109 subjects of the public EEGMMIDB dataset, computed with the same filtering code. |
+| Tests | `tests/test_simple.py` | 10 tests. Includes the sketch compiled on a PC and fed real dataset EEG, and the recorder run over a virtual serial port. |
+| Hardware | `docs/HARDWARE.md` | **Read before wiring**: 5 V supply, divider, gain, mains-hum checklist. |
 
-### Versions
+The full-featured version (sequence numbers, status lines, live filter, wider
+validation) is on branch `ccr-8a830f38-hliom6` (v8).
 
-| Tag / branch | What it is |
-|--------------|------------|
-| `v1` | Upstream Upside Down Labs BioSignal-Recorder (WiFi + SPIFFS web UI) |
-| `v2` | Own ESP32 WiFi/WebSocket recorder |
-| `v3` | Serial-only multi-channel firmware, binary framed protocol + Python bridge |
-| `v4`–`v6` | Simplified serial sampling, `synapse.h` filters, live viewer |
-| `v7` | nRF52840 single-channel, recorder/analyzer split |
-| `v7.5` | Same pipeline ported to ESP32 (also has the matplotlib live viewers) |
-| `v8` | Exact mains-locked sampling, clipping/hum diagnostics, validated analysis |
-| branch `esp32-test` | ADC + BioAmp diagnostic sketch |
-| branch `web/esp32-exg-ap-dashboard` | Self-hosted WiFi AP with a browser dashboard |
+## Wiring that prevents clipping
+
+```
+Pill VCC → ESP32 5V        (not 3V3: the Pill's op-amps need ≥ 4.5 V)
+Pill GND → ESP32 GND
+Pill OUT → 10 kΩ → GPIO35 → 10 kΩ → GND
+```
+
+- The Pill idles at 2.5 V and swings 0–5 V. The divider maps that to 0–2.5 V, which
+  fits the ESP32 ADC's 11 dB range, so the ADC never clips before the amplifier does.
+  The idle reading should be about **1250 mV**.
+- At the stock gain (≈ 11 000) the Pill only accepts **±210 µV**. Strong eyes-closed alpha
+  and every blink or movement exceed that. **Solder R3 = 470 kΩ (the "BPFC_R" pad)**:
+  gain ≈ 3 500, range ±650 µV. Then run the analyzer with `--gain 3500`.
+- Laptop **on battery**, charger and HDMI unplugged. This keeps mains hum down, and it is
+  the safety rule.
 
 ## Quick start
 
-1. **Wire it** ([docs/HARDWARE.md](docs/HARDWARE.md)): Pill VCC to **5V**, GND to GND,
-   OUT → 10 kΩ → GPIO35 → 10 kΩ → GND. Laptop **on battery**.
-2. Set `MAINS_HZ` (50 or 60) at the top of
-   `firmware/BioSignal-Recorder-v8/BioSignal-Recorder-v8.ino` and flash it (Arduino IDE
-   or arduino-cli, board "ESP32 Dev Module", Arduino-ESP32 core 2.x or 3.x).
-3. Install Python dependencies:
-   ```bash
-   python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-   pip install -r requirements.txt
-   ```
-4. Check the signal until hum and clipping are OK, then record and analyse:
-   ```bash
-   python recorder/recorder.py --check                         # live quality, Ctrl-C to stop
-   python recorder/recorder.py --duration 60 --label eyes_open
-   python recorder/recorder.py --duration 60 --label eyes_closed
-   python recorder/analyzer.py data/v8/<timestamp>_eyes_closed.csv
-   ```
-   The port is auto-detected. Pass `--port COM5` or `--port /dev/ttyUSB0` if needed.
-   The analyzer prints the band-power table and advice, and saves `<file>.png` and `<file>.json`.
-5. (Optional) Re-run the validation:
-   ```bash
-   pytest -q tests/
-   python tools/validate_dataset.py --subjects 1-10
-   ```
+```bash
+pip install -r requirements.txt
+# flash firmware/exg_reader/exg_reader.ino (set MAINS_HZ to 50 or 60), board "ESP32 Dev Module"
+python recorder/recorder.py --port /dev/ttyUSB0 --duration 60 --label eyes_open     # Windows: --port COM5
+python recorder/recorder.py --port /dev/ttyUSB0 --duration 60 --label eyes_closed
+python recorder/analyzer.py data/<time>_eyes_closed.csv --gain 3500                 # --mains 60 in the Americas
+```
 
-## Validation
+The analyzer prints, for example:
 
-On 20 subjects of the public EEGMMIDB dataset (PhysioNet, also on Kaggle/OpenNeuro):
-- **Berger effect:** with eyes closed, alpha rises in 20/20 subjects (median O1 alpha 14.6 % → 49.2 %).
-- **Hardware chain:** pushing the same EEG through a model of the BioAmp, the ESP32 ADC and the
-  compiled firmware, with 20 µV of mains hum added, changes band powers by < 2 percentage points
-  and rejects the hum by > 30 dB.
+```
+band     abs uV^2   rel %   baseline rel %: eyes open median [p10-p90] | eyes closed median [p10-p90]
+alpha      156.44    18.8    17.0 [10.0-31.4]          |  46.9 [18.9-76.2]
+alpha 18.8% is closer to the dataset's eyes open median (17.0% open / 46.9% closed, n=109 subjects)
+```
 
-See [docs/validation](docs/validation/README.md).
+## Baseline (public dataset)
+
+EEG Motor Movement/Imagery Dataset (EEGMMIDB, Schalk et al. 2004; PhysioNet, ODC-By;
+mirrored on Kaggle and OpenNeuro ds004362). Runs R01 (eyes open) and R02 (eyes closed),
+channels O1/O2, 109 subjects.
+
+| band | eyes open, median [p10–p90] % | eyes closed, median [p10–p90] % |
+|---|---|---|
+| delta | 36.7 [20.2–54.7] | 17.2 [6.5–39.0] |
+| theta | 15.7 [9.9–21.2] | 10.2 [4.6–17.7] |
+| alpha | 17.0 [10.0–31.4] | **46.9** [18.9–76.2] |
+| beta | 22.3 [12.1–33.3] | 16.6 [8.6–31.2] |
+| gamma | 3.3 [1.8–8.9] | 1.9 [0.7–6.4] |
+
+- Alpha rises with eyes closed in **106/109** subjects.
+- A fixed alpha threshold tells eyes open from eyes closed **80.7 %** of the time
+  (each subject left out of the threshold that tests them).
+
+![baseline](baseline/eegmmidb_baseline.png)
+
+Rebuild it with `python baseline/make_baseline.py`. It downloads about 280 MB into `data/datasets/`.
+Compare like with like: put IN+ at O1 or O2 and REF/IN− at the earlobe or mastoid.
+Compare relative (%) powers, because absolute µV depends on electrodes and montage.
 
 ## Example results
 

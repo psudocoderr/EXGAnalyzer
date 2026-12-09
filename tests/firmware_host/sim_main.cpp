@@ -1,4 +1,4 @@
-// Host runner for the v8 sketch. Build: see tests/test_firmware.py
+// Host runner for firmware/exg_reader. Built by tests/test_simple.py
 //   sim --wave pin_mv.f32 --wave-fs 8000 --seconds 30 [--realtime] [--fd N]
 //       [--noise-mv 2] [--seed 1]
 #include <fcntl.h>
@@ -25,7 +25,7 @@ int64_t now_us() { return realtime ? mono_us() - real_t0 : virtual_us; }
 MockSerial Serial;
 
 #include "esp_timer.h"
-#include "../../firmware/BioSignal-Recorder-v8/BioSignal-Recorder-v8.ino"
+#include "../../firmware/exg_reader/exg_reader.ino"
 
 int main(int argc, char **argv) {
   double seconds = 10.0;

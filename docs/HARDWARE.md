@@ -1,8 +1,8 @@
 # Hardware guide: BioAmp EXG Pill + ESP32, hum-free and clip-free
 
-This is the practical companion to `firmware/BioSignal-Recorder-v8`. Numbers come
+This is the practical companion to `firmware/exg_reader`. Numbers come
 from the BioAmp EXG Pill **v1.0b schematic** (Upside Down Labs, KiCad, 2021-08-06)
-and from the simulations in `tools/` and `tests/`.
+and from the simulations in `tests/`.
 
 ## 1. The signal chain in numbers
 
@@ -15,11 +15,11 @@ electrodes ─► INA (2-op-amp, TL074H) ─► band-pass stage (TL074H) ─► 
 
 | Item | Value | Consequence |
 |---|---|---|
-| Amplifier supply | TL074H needs **≥ 4.5 V** | Power the Pill from **5 V** (ESP32 `5V`/`VIN`), not `3V3`. At 3.3 V the op-amps are out of spec and the output idles at the wrong level and clips early. The firmware warns (`# warn idle_mV=...`) when the idle level is off. |
+| Amplifier supply | TL074H needs **≥ 4.5 V** | Power the Pill from **5 V** (ESP32 `5V`/`VIN`), not `3V3`. At 3.3 V the op-amps are out of spec and the output idles at the wrong level and clips early. The recorder warns when the idle level is off. |
 | Output idle level | VCC/2 = 2.5 V (`ampRef` = R13/R15 10k/10k divider) | Through the 10k/10k divider: **1250 mV at the pin**. |
 | Output swing | ≈ 0…5 V | ESP32 pins are **not 5 V tolerant** → the divider is mandatory. |
-| ESP32 ADC span | attenuation 11 dB (IDF: 12 dB), usable ≈ 0.1…2.45 V | Matches the 0…2.5 V the divider delivers. The firmware calls this clipping below 100 mV and above 2400 mV. |
-| Input range at default gain | ±2.3 V / 11 000 ≈ **±210 µV** | Enough for occipital EEG (alpha is 10–100 µV) but **blinks, jaw clenches, cable movement and electrode pops exceed it → clipping**. |
+| ESP32 ADC span | attenuation 11 dB (IDF: 12 dB), usable ≈ 0.1…2.45 V | Matches the 0…2.5 V the divider delivers. The recorder and analyzer call this clipping below 100 mV and above 2400 mV. |
+| Input range at default gain | ±2.3 V / 11 000 ≈ **±210 µV** | **Too small.** Strong eyes-closed alpha can reach ±300 µV (subject 1 of the dataset does), and blinks, jaw clenches, cable movement and electrode pops go higher → **clipping**. |
 | ADC resolution (input-referred) | 1 mV/LSB ÷ 0.5 ÷ 11 000 ≈ 0.18 µV | Not a limitation. ESP32 ADC noise (≈2 mV rms, halved by 4× oversampling) is ≈0.2 µV rms input-referred. |
 
 > About the filter corners: the schematic labels (C6 = 47 µF with R12 = 1 k, C3 = 47 nF
@@ -62,22 +62,21 @@ Stage-2 options (ADC noise assumes ≈1 mV rms at the pin after oversampling):
 
 | R3 (BPFC_R) | Total gain | Input range before clipping | ADC noise, input-referred | When |
 |---|---|---|---|---|
-| none (default) | 11 000 | ±210 µV | ≈0.18 µV | quiet occipital EEG, subject still |
+| none (stock) | 11 000 | ±210 µV | ≈0.18 µV | low-amplitude EEG only; strong alpha and any artifact clip |
 | 1 MΩ | 5 500 | ±420 µV | ≈0.36 µV | EEG with occasional artifacts |
 | **470 kΩ** | **≈3 500** | **±650 µV** | **≈0.57 µV** | **recommended for EEG**: blinks/movement no longer clip |
 | 220 kΩ | ≈2 000 | ±1.15 mV | ≈1 µV | EOG, ECG near the heart |
 
-After changing the gain, set `GAIN` in the sketch to match (or pass `--gain` to
-`analyzer.py`), otherwise µV values are scaled wrong. Relative band powers don't
-depend on the gain.
+After changing the gain, pass it to the analyzer (`--gain 3500`), otherwise µV
+values are scaled wrong. Relative band powers don't depend on the gain.
 
-**Evidence** (`tools/validate_dataset.py`, real EEG from 20 subjects pushed through
-the chain model, the compiled firmware and 20 µV of mains hum):
+**Evidence** (`tests/test_simple.py`): real eyes-closed EEG from the dataset, pushed
+through a model of the Pill, the compiled `exg_reader` sketch and 20 µV of mains hum:
 
-| Gain | Max clipped samples | Worst band-power error vs original |
-|---|---|---|
-| 11 000 | 3.2 % | 2.0 percentage points |
-| 3 500 | **0.0 %** | 1.9 percentage points |
+| Gain | Result |
+|---|---|
+| 11 000 (stock) | the alpha peaks saturate the Pill; the analyzer flags them and drops those epochs (12 of 20 left out) |
+| 3 500 (R3 = 470 k) | no clipping; band powers match the original file within 3 percentage points, and hum is removed |
 
 ## 4. Mains hum checklist (laptop)
 
@@ -93,9 +92,9 @@ the laptop's connection to mains and through unequal electrode impedances.
 5. Twist the IN+/IN− leads together and keep them short. Route them away from the
    laptop power brick and from mains cables.
 6. Don't touch the laptop or the ESP32 during a recording. Sit ≥ 1 m from mains cables.
-7. Check with `python recorder/recorder.py --check`. It prints `hum=… uV` every 2 s.
-   Below 2 µV rms is good. 2–10 µV is fine, because the software notch removes it (the
-   tests show > 30 dB rejection). Above 10 µV, go back to step 1.
+7. Make a 20 s test recording and run the analyzer. It prints `mains hum before filtering … uV rms`.
+   Below 2 µV rms is good. 2–10 µV is fine, because the notch removes it.
+   Above 10 µV, go back to step 1.
 
 Software defences (already in place):
 - **fs is exactly 10 × mains** (500 Hz for 50 Hz, 600 Hz for 60 Hz). Every mains harmonic
@@ -103,7 +102,7 @@ Software defences (already in place):
   never into the EEG bands. The v7.5 loop actually ran near 230 Hz instead of 250, which put the
   250 Hz harmonic at ≈ 20 Hz. That is the likely cause of the "21 Hz oscillation with
   the input shorted" noted in v7.5.
-- 4× oversampling + averaging before decimation.
+- Each sample is the average of 4 ADC reads.
 - Zero-phase notch at mains and every harmonic below Nyquist (≈2 Hz wide), then a
   0.5–45 Hz band-pass in `analyzer.py`.
 - Set `MAINS_HZ` in the sketch for your country (50 Hz: Europe, India, most of Asia/Africa;
@@ -111,14 +110,15 @@ Software defences (already in place):
 
 ## 5. Clipping: what it looks like and what to do
 
-The recorder prints `clip=x%` live. The analyzer marks clipped samples in red on the
-raw plot and **excludes clipped epochs** from the spectrum and band powers.
+The recorder prints `** CLIPPING **` on any second where the ADC range ends were hit. The
+analyzer marks clipped samples in red on the raw plot, bridges them before filtering,
+and **excludes clipped epochs** from the spectrum and band powers.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Idle level ≠ ~1250 mV (`# warn idle_mV`) | Pill on 3.3 V, or wrong divider | 5 V supply, 10k/10k |
+| Idle level ≠ ~1250 mV (recorder: `idle level off`) | Pill on 3.3 V, or wrong divider | 5 V supply, 10k/10k |
 | Clipping for a few seconds after electrodes go on | the 47 µF coupling cap is settling | wait 10–20 s before starting |
-| Clipping on every blink / movement | 11 000 gain is too high for artifacts | R3 = 470 k (section 3) |
+| Clipping on blinks / movement / strong alpha | 11 000 gain is too high | R3 = 470 k (section 3), then `--gain 3500` |
 | Continuous clipping | an electrode is off, or IN+/IN− are swapped with REF | re-seat electrodes, check the cable |
 
 ## 6. Optional: calibrating the gain
@@ -127,4 +127,4 @@ Feed a known signal and compare. For example, generate a 10 Hz, 1 V peak-to-peak
 generator or a second MCU's DAC), divide it 10 000:1 (100 kΩ + 10 Ω) into IN+/IN−,
 with REF tied to IN−. The input is then 100 µV p-p. Record it and read the 10 Hz
 peak in the analyzer's FFT plot: measured/expected = gain correction. Pass the
-corrected gain with `--gain` or set `GAIN` in the sketch.
+corrected gain to the analyzer with `--gain`.

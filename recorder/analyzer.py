@@ -1,235 +1,245 @@
 #!/usr/bin/env python3
 """
-analyzer.py -- offline analysis of a recording (or of a public EEG dataset file).
+analyzer.py -- basic post-analysis of a recording, compared with a public-dataset baseline.
 
-Prints a quality report and the EEG band powers, and saves one figure with:
-  1. raw signal (input-referred uV, clipped samples marked)
-  2. filtered signal (mains notch + harmonics, 0.5-45 Hz band-pass, zero-phase)
-  3. FFT amplitude spectrum, raw vs filtered
-  4. Welch power spectral density, raw vs filtered, with the EEG bands
-  5. relative band power (delta/theta/alpha/beta/gamma)
-  6. spectrogram of the filtered signal
+Steps
+  1. load the CSV from recorder.py (pin mV) and convert to input-referred microvolts
+  2. flag clipped samples (ADC/amplifier at its limit)
+  3. filter: notch at mains + harmonics, band-pass 0.5-45 Hz (zero-phase)
+  4. FFT and Welch power spectrum; band powers (delta, theta, alpha, beta, gamma),
+     using only 2-s epochs without clipping or large artifacts
+  5. print the band powers next to the EEGMMIDB baseline (eyes open / eyes closed)
+  6. save one figure: raw, filtered, FFT, band powers vs baseline
 
-Usage:
-    python recorder/analyzer.py data/v8/20261208_101500_eyes_closed.csv
-    python recorder/analyzer.py data/v8/run.csv --mains 60 --no-show
-    python recorder/analyzer.py S001R02.edf --channel O1 --mains 60     # EDF datasets
-    python recorder/analyzer.py old_v75_session.csv --divider 1         # legacy CSV
+    python recorder/analyzer.py data/20261209_101500_eyes_closed.csv
+    python recorder/analyzer.py data/run.csv --mains 60 --gain 3500
+    python recorder/analyzer.py S001R02.edf --channel O1        # a dataset file
 """
 
-from __future__ import annotations
-
 import argparse
-import sys
+import json
 from pathlib import Path
 
 import numpy as np
+from scipy.signal import butter, iirnotch, sosfiltfilt, tf2sos, welch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import exg_dsp as dsp  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = ROOT / "baseline" / "eegmmidb_baseline.json"
 
-# Palette (dataviz reference palette): identity by job, not by taste.
-C_FILT = "#257de0"     # filtered signal (series 1)
-C_RAW = "#9c9c9c"      # raw signal (recessive)
-C_CLIP = "#dc3c3d"     # status: critical
-C_INK = "#191919"
-C_INK2 = "#666666"
-C_GRID = "#e6e6e6"
-
-
-def analyze(rec: dsp.Recording, mains: float, band: tuple[float, float],
-            epoch_s: float, ptp_max: float | None) -> dict:
-    filt = dsp.preprocess(dsp.bridge_clipped(rec.uv, rec.clipped), rec.fs, mains, band)
-    epochs = dsp.good_epochs(filt, rec.fs, epoch_s, rec.clipped, ptp_max)
-    n_ep = int(len(filt) // int(epoch_s * rec.fs))
-    if len(epochs) == 0:
-        print(f"[warn] all {n_ep} epochs rejected (clipping or >{ptp_max} uV p-p); "
-              "using the whole recording for the spectrum.")
-        f, psd = dsp.psd_welch(filt, rec.fs, epoch_s)
-    else:
-        f, psd = dsp.psd_welch(filt, rec.fs, epoch_s, epochs)
-    bp = dsp.band_powers(f, psd)
-    q = dsp.quality_report(rec, mains)
-    peak_mask = (f >= 7) & (f <= 14)
-    return {
-        "source": rec.source,
-        "quality": q,
-        "epochs_total": n_ep,
-        "epochs_used": int(len(epochs)),
-        "band_powers": bp,
-        "alpha_peak_hz": float(f[peak_mask][np.argmax(psd[peak_mask])]) if peak_mask.any() else None,
-        "_filt": filt, "_f": f, "_psd": psd,
-    }
+GAIN = 11000.0          # BioAmp EXG Pill v1.0b: INA x11, second stage x1000
+DIVIDER = 0.5           # 10k/10k between Pill OUT and the ADC pin
+CLIP_LO_MV, CLIP_HI_MV = 100.0, 2400.0
+BANDS = [("delta", 0.5, 4), ("theta", 4, 8), ("alpha", 8, 13), ("beta", 13, 30), ("gamma", 30, 45)]
+EPOCH_S = 2.0
 
 
-def print_report(res: dict, mains: float) -> None:
-    q = res["quality"]
-    print(f"\n=== {res['source']}")
-    print(f"duration {q['duration_s']} s @ {q['fs_hz']:.1f} Hz, lost samples {q['dropped_samples']}, "
-          f"clipped {q['clipped_pct']}%")
-    if "pin_median_mV" in q:
-        print(f"ADC pin: median {q['pin_median_mV']} mV, range {q['pin_min_mV']}-{q['pin_max_mV']} mV "
-              f"({q['adc_range_used_pct']}% of usable span)")
-    print(f"mains {mains:.0f} Hz hum: {q['mains_hum_uv_rms']} uV rms raw -> "
-          f"{q['hum_residual_uv_rms']} uV rms after filtering")
-    print(f"rms: raw {q['raw_rms_uv']} uV, filtered {q['filtered_rms_uv']} uV; "
-          f"clean epochs {res['epochs_used']}/{res['epochs_total']}")
-    print("\nband      range (Hz)    abs (uV^2)   rel (%)")
-    for name, v in res["band_powers"].items():
-        lo, hi = v["range_hz"]
-        print(f"{name:<8} {lo:5.1f}-{hi:<5.1f}  {v['abs_uv2']:12.3f}  {v['rel_pct']:7.1f}")
-    if res["alpha_peak_hz"]:
-        print(f"peak frequency in 7-14 Hz: {res['alpha_peak_hz']:.2f} Hz")
-    print("\nadvice:")
-    for h in dsp.quality_hints(q, float(res.get("mid_expect_mv", 1250.0))):
-        print("  - " + h)
+# ----------------------------------------------------------------------------- loading
+def load_csv(path, gain=GAIN, divider=DIVIDER):
+    """recorder.py CSV -> (uV, fs, clipped mask)."""
+    fs = 500.0
+    with open(path) as f:
+        first = f.readline()
+    if first.startswith("#") and "fs=" in first:
+        fs = float(first.split("fs=")[1].split()[0])
+    mv = np.loadtxt(path, comments="#", skiprows=2 if first.startswith("#") else 1)
+    clipped = (mv <= CLIP_LO_MV) | (mv >= CLIP_HI_MV)
+    uv = (mv - np.median(mv)) / divider / gain * 1000.0
+    return uv, fs, clipped
 
 
-def _style(ax, title: str, xlabel: str, ylabel: str) -> None:
-    ax.set_title(title, loc="left", fontsize=10, color=C_INK)
-    ax.set_xlabel(xlabel, fontsize=9, color=C_INK2)
-    ax.set_ylabel(ylabel, fontsize=9, color=C_INK2)
-    ax.tick_params(colors=C_INK2, labelsize=8)
-    ax.grid(True, color=C_GRID, linewidth=0.6)
-    for s in ("top", "right"):
-        ax.spines[s].set_visible(False)
-    for s in ("left", "bottom"):
-        ax.spines[s].set_color("#bdbdbd")
+def load_edf(path, channel="O1"):
+    """One channel of an EDF file (e.g. EEGMMIDB) -> (uV, fs, clipped mask)."""
+    raw = Path(path).read_bytes()
+    ns = int(raw[252:256])
+    nrec, dur = int(raw[236:244]), float(raw[244:252])
+    h = raw[256:256 + 256 * ns]
+
+    def col(off, w):
+        return [h[off * ns + i * w: off * ns + (i + 1) * w].decode("latin-1").strip() for i in range(ns)]
+
+    labels = [x.strip(".").upper() for x in col(0, 16)]
+    pmin, pmax, dmin, dmax = (np.array(col(o, 8), float) for o in (104, 112, 120, 128))
+    nsamp = np.array(col(216, 8), int)
+    data = np.frombuffer(raw[256 + 256 * ns:], "<i2")
+    nrec = min(nrec, len(data) // nsamp.sum())
+    data = data[: nrec * nsamp.sum()].reshape(nrec, -1)
+    i = labels.index(channel.strip(".").upper())
+    start = nsamp[:i].sum()
+    d = data[:, start:start + nsamp[i]].ravel().astype(float)
+    uv = (d - dmin[i]) * (pmax[i] - pmin[i]) / (dmax[i] - dmin[i]) + pmin[i]
+    return uv - uv.mean(), nsamp[i] / dur, np.zeros(len(uv), bool)
 
 
-def plot(rec: dsp.Recording, res: dict, mains: float, band: tuple[float, float],
-         out_png: Path, show: bool) -> None:
+def load(path, channel="O1", gain=GAIN, divider=DIVIDER):
+    if str(path).lower().endswith(".edf"):
+        return load_edf(path, channel)
+    return load_csv(path, gain, divider)
+
+
+# ---------------------------------------------------------------------------- filtering
+def filter_eeg(uv, fs, mains=50.0, clipped=None, band=(0.5, 45.0)):
+    """Notch mains + harmonics, then band-pass. Clipped samples are bridged first
+    so the filter does not smear the saturation into clean data."""
+    x = np.asarray(uv, float).copy()
+    if clipped is not None and clipped.any() and not clipped.all():
+        idx = np.arange(len(x))
+        x[clipped] = np.interp(idx[clipped], idx[~clipped], x[~clipped])
+    x -= x.mean()
+    k = 1
+    while k * mains < fs / 2 - 1:
+        b, a = iirnotch(k * mains, k * mains / 2.0, fs=fs)      # 2 Hz wide
+        x = sosfiltfilt(tf2sos(b, a), x)
+        k += 1
+    sos = butter(4, [band[0], min(band[1], 0.45 * fs)], "bandpass", fs=fs, output="sos")
+    return sosfiltfilt(sos, x)
+
+
+def clean_epochs(x, fs, clipped=None):
+    """2-s epochs without clipping and with peak-to-peak < 4x median and < 500 uV."""
+    n = int(EPOCH_S * fs)
+    m = len(x) // n
+    seg = x[: m * n].reshape(m, n)
+    ptp = np.ptp(seg, axis=1)
+    ok = (ptp <= 4 * np.median(ptp)) & (ptp <= 500)
+    if clipped is not None:
+        ok &= ~clipped[: m * n].reshape(m, n).any(axis=1)
+    return seg[ok], m
+
+
+def band_powers(x, fs, clipped=None):
+    """Mean Welch PSD over clean epochs -> {band: (abs uV^2, rel %)}, freqs, psd, used, total."""
+    good, total = clean_epochs(x, fs, clipped)
+    if len(good) == 0:                       # nothing clean: use everything, but say so
+        good, _ = clean_epochs(x, fs, None)
+        print("WARNING: no clean epochs; band powers include artifacts/clipping.")
+    f, p = welch(good, fs=fs, nperseg=len(good[0]) // 2, axis=-1)
+    psd = p.mean(axis=0)
+    trapz = getattr(np, "trapezoid", None) or np.trapz
+    absp = {name: float(trapz(psd[(f >= lo) & (f < hi)], f[(f >= lo) & (f < hi)]))
+            for name, lo, hi in BANDS}
+    tot = sum(absp.values()) or 1.0
+    return {k: (v, 100 * v / tot) for k, v in absp.items()}, f, psd, len(good), total
+
+
+# ----------------------------------------------------------------------------- report
+def load_baseline():
+    return json.loads(BASELINE.read_text()) if BASELINE.exists() else None
+
+
+def report(name, bp, used, total, clip_pct, hum_uv, base):
+    print(f"\n{name}\nclean epochs {used}/{total}, clipped {clip_pct:.2f}% of samples, "
+          f"mains hum before filtering {hum_uv:.2f} uV rms")
+    hdr = f"{'band':<7}{'abs uV^2':>10}{'rel %':>8}"
+    if base:
+        hdr += "   baseline rel %: eyes open median [p10-p90] | eyes closed median [p10-p90]"
+    print(hdr)
+    for b, (absv, rel) in bp.items():
+        line = f"{b:<7}{absv:10.2f}{rel:8.1f}"
+        if base:
+            eo, ec = base["eyes_open"][b], base["eyes_closed"][b]
+            line += (f"   {eo['p50']:5.1f} [{eo['p10']:4.1f}-{eo['p90']:4.1f}]"
+                     f"          | {ec['p50']:5.1f} [{ec['p10']:4.1f}-{ec['p90']:4.1f}]")
+        print(line)
+    if base:
+        a = bp["alpha"][1]
+        eo, ec = base["eyes_open"]["alpha"]["p50"], base["eyes_closed"]["alpha"]["p50"]
+        closer = "eyes closed" if abs(a - ec) < abs(a - eo) else "eyes open"
+        print(f"alpha {a:.1f}% is closer to the dataset's {closer} median "
+              f"({eo:.1f}% open / {ec:.1f}% closed, n={base['n_subjects']} subjects)")
+    if clip_pct > 0:
+        print("Clipping found: re-seat electrodes, let the signal settle, or lower the Pill gain "
+              "(docs/HARDWARE.md, section 3). Clipped epochs were left out.")
+    if hum_uv > 10:
+        print("High mains hum: unplug the laptop charger/HDMI, check the REF electrode.")
+
+
+def hum_uv_rms(uv, fs, mains):
+    f, p = welch(uv - np.mean(uv), fs=fs, nperseg=min(len(uv), int(4 * fs)))
+    m = (f >= mains - 1) & (f <= mains + 1)
+    return float(np.sqrt(np.sum(p[m]) * (f[1] - f[0]))) if mains < fs / 2 else 0.0
+
+
+def plot(path, uv, filt, fs, clipped, bp, used, total, base, mains, out):
     import matplotlib
-    if not show:
-        matplotlib.use("Agg")
+    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    filt, f, psd = res["_filt"], res["_f"], res["_psd"]
-    t = rec.t
-    fig = plt.figure(figsize=(14, 13))
-    gs = fig.add_gridspec(4, 2, height_ratios=[1, 1, 1.1, 1.1], hspace=0.55, wspace=0.22,
-                          top=0.95, bottom=0.04)
-    fig.suptitle(f"EXG analysis - {Path(rec.source).name}", x=0.06, y=0.99, ha="left",
-                 fontsize=13, color=C_INK)
+    blue, grey, red, ink2 = "#257de0", "#9c9c9c", "#dc3c3d", "#666666"
+    c_eo, c_ec = "#f47230", "#00b894"
+    t = np.arange(len(uv)) / fs
+    fig, ax = plt.subplots(4, 1, figsize=(12, 13), gridspec_kw={"hspace": 0.5})
+    fig.subplots_adjust(top=0.95)
+    fig.suptitle(f"EXG analysis - {Path(path).name}", x=0.06, y=0.985, ha="left", fontsize=13)
 
-    # 1. raw
-    ax = fig.add_subplot(gs[0, :])
-    ax.plot(t, rec.uv, color=C_RAW, linewidth=0.6)
-    if rec.clipped is not None and rec.clipped.any():
-        ax.plot(t[rec.clipped], rec.uv[rec.clipped], ".", color=C_CLIP, markersize=3,
-                label=f"clipped ({100 * rec.clipped.mean():.2f}%)")
-        ax.legend(loc="upper right", fontsize=8, frameon=False)
-    _style(ax, "Raw signal (input-referred, mean removed)", "time (s)", "µV")
+    ax[0].plot(t, uv, color=grey, lw=0.6)
+    if clipped.any():
+        ax[0].plot(t[clipped], uv[clipped], ".", color=red, ms=3, label=f"clipped {100 * clipped.mean():.2f}%")
+        ax[0].legend(frameon=False, fontsize=8, loc="upper right")
+    ax[0].set(title="Raw (input-referred)", xlabel="time (s)", ylabel="µV")
 
-    # 2. filtered
-    ax = fig.add_subplot(gs[1, :])
-    ax.plot(t, filt, color=C_FILT, linewidth=0.6)
+    ax[1].plot(t, filt, color=blue, lw=0.6)
     lim = np.percentile(np.abs(filt), 99.5) * 1.3 + 1e-9
-    ax.set_ylim(-lim, lim)
-    _style(ax, f"Filtered: {mains:.0f} Hz notch + harmonics, {band[0]}-{band[1]} Hz band-pass "
-               "(zero-phase)", "time (s)", "µV")
+    ax[1].set_ylim(-lim, lim)
+    ax[1].set(title=f"Filtered: {mains:g} Hz notch + harmonics, 0.5-45 Hz band-pass",
+              xlabel="time (s)", ylabel="µV")
 
-    # 3. FFT amplitude spectrum
-    ax = fig.add_subplot(gs[2, 0])
-    fr, ar = dsp.amplitude_spectrum(rec.uv, rec.fs)
-    ff, af = dsp.amplitude_spectrum(filt, rec.fs)
-    ax.semilogy(fr[1:], ar[1:] + 1e-6, color=C_RAW, linewidth=0.6, label="raw")
-    ax.semilogy(ff[1:], af[1:] + 1e-6, color=C_FILT, linewidth=0.6, label="filtered")
-    k = 1
-    while k * mains < rec.fs / 2:
-        ax.axvline(k * mains, color=C_INK2, linestyle=":", linewidth=0.8)
-        k += 1
-    ax.set_xlim(0, rec.fs / 2)
-    ax.set_ylim(bottom=max(1e-4, af[1:].max() * 1e-5))
-    ax.legend(loc="upper right", fontsize=8, frameon=False)
-    _style(ax, "FFT amplitude spectrum (dotted: mains harmonics)", "frequency (Hz)", "µV (peak)")
+    for sig, col, lab in ((uv, grey, "raw"), (filt, blue, "filtered")):
+        w = np.hanning(len(sig))
+        amp = np.abs(np.fft.rfft((sig - sig.mean()) * w)) * 2 / w.sum()
+        fr = np.fft.rfftfreq(len(sig), 1 / fs)
+        ax[2].semilogy(fr[1:], amp[1:] + 1e-6, color=col, lw=0.6, label=lab)
+    ax[2].set_xlim(0, min(fs / 2, 100))
+    ax[2].set_ylim(bottom=1e-3)
+    ax[2].legend(frameon=False, fontsize=8, loc="upper right")
+    ax[2].set(title="FFT amplitude spectrum", xlabel="frequency (Hz)", ylabel="µV (peak)")
 
-    # 4. Welch PSD
-    ax = fig.add_subplot(gs[2, 1])
-    nper = min(len(rec.uv), int(2 * rec.fs))
-    from scipy.signal import welch
-    fw, pw = welch(rec.uv, fs=rec.fs, nperseg=nper)
-    ax.semilogy(fw, pw + 1e-9, color=C_RAW, linewidth=1.0, label="raw")
-    ax.semilogy(f, psd + 1e-9, color=C_FILT, linewidth=1.5, label="filtered (clean epochs)")
-    for i, (name, lo, hi) in enumerate(dsp.EEG_BANDS):
-        if i % 2 == 0:
-            ax.axvspan(lo, hi, color="#f2f2f2", zorder=0)
-        ax.text((lo + hi) / 2, 1.005, name[0].upper() + name[1:3], transform=ax.get_xaxis_transform(),
-                ha="center", va="bottom", fontsize=7, color=C_INK2)
-    ax.set_xlim(0, min(60, rec.fs / 2))
-    m = f <= 60
-    ax.set_ylim(max(psd[m].min() * 0.3, 1e-6), max(pw[fw <= 60].max(), psd[m].max()) * 3)
-    ax.legend(loc="upper right", fontsize=8, frameon=False)
-    _style(ax, "Power spectral density (Welch)", "frequency (Hz)", "µV²/Hz")
-    ax.set_title(ax.get_title(loc="left"), loc="left", fontsize=10, color=C_INK, pad=16)
-
-    # 5. band powers
-    ax = fig.add_subplot(gs[3, 0])
-    names = list(res["band_powers"])
-    rel = [res["band_powers"][n]["rel_pct"] for n in names]
-    absv = [res["band_powers"][n]["abs_uv2"] for n in names]
-    bars = ax.bar(names, rel, color=C_FILT, width=0.6)
-    for b, r, a in zip(bars, rel, absv):
-        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 1, f"{r:.1f}%\n{a:.1f} µV²",
-                ha="center", va="bottom", fontsize=8, color=C_INK)
-    ax.set_ylim(0, max(rel) * 1.3 + 5)
-    _style(ax, f"Relative band power ({res['epochs_used']}/{res['epochs_total']} clean epochs)",
-           "", "% of 0.5-45 Hz power")
-    ax.grid(axis="x", visible=False)
-    ax.set_axisbelow(True)
-
-    # 6. spectrogram
-    ax = fig.add_subplot(gs[3, 1])
-    sf, st, sdb = dsp.spectrogram_db(filt, rec.fs)
-    sm = sf <= 50
-    vmax = np.percentile(sdb[sm], 99)
-    mesh = ax.pcolormesh(st, sf[sm], sdb[sm], shading="auto", cmap="Blues",
-                         vmin=vmax - 40, vmax=vmax)
-    cb = fig.colorbar(mesh, ax=ax, pad=0.01)
-    cb.set_label("dB (µV²/Hz)", fontsize=8, color=C_INK2)
-    cb.ax.tick_params(labelsize=7, colors=C_INK2)
-    _style(ax, "Spectrogram (filtered)", "time (s)", "frequency (Hz)")
-    ax.grid(False)
-
-    fig.savefig(out_png, dpi=130, bbox_inches="tight")
-    print(f"\nSaved figure {out_png.resolve()}")
-    if show:
-        plt.show()
-    plt.close(fig)
+    names = list(bp)
+    x = np.arange(len(names))
+    ax[3].bar(x, [bp[n][1] for n in names], 0.5, color=blue, label="this recording")
+    for i, n in enumerate(names):
+        ax[3].text(i, bp[n][1] + 1.5, f"{bp[n][1]:.1f}%", ha="center", fontsize=8)
+    if base:
+        for off, key, col, lab in ((-0.33, "eyes_open", c_eo, "dataset eyes open"),
+                                   (0.33, "eyes_closed", c_ec, "dataset eyes closed")):
+            med = [base[key][n]["p50"] for n in names]
+            lo = [base[key][n]["p50"] - base[key][n]["p10"] for n in names]
+            hi = [base[key][n]["p90"] - base[key][n]["p50"] for n in names]
+            ax[3].errorbar(x + off, med, yerr=[lo, hi], fmt="o", color=col, ms=6, capsize=3,
+                           label=f"{lab} (median, p10-p90)")
+    ax[3].set_xticks(x, names)
+    ax[3].set(title=f"Relative band power ({used}/{total} clean epochs) vs EEGMMIDB baseline",
+              ylabel="% of 0.5-45 Hz power")
+    ax[3].legend(frameon=False, fontsize=8, loc="upper right")
+    for a in ax:
+        a.grid(True, color="#e6e6e6", lw=0.6)
+        a.set_axisbelow(True)
+        title = a.get_title()
+        a.set_title("")
+        a.set_title(title, loc="left", fontsize=10)
+        for s in ("top", "right"):
+            a.spines[s].set_visible(False)
+        a.tick_params(colors=ink2, labelsize=8)
+    fig.savefig(out, dpi=120, bbox_inches="tight")
+    print(f"figure: {out}")
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(description="Post-analysis: raw, filtered, FFT, PSD, band powers")
-    p.add_argument("file", type=Path, help="recorder CSV (v8 or legacy v7.5) or EDF file")
-    p.add_argument("--channel", default="O1", help="EDF channel (default O1)")
-    p.add_argument("--mains", type=float, default=None, help="mains Hz (default: from file, else 50)")
-    p.add_argument("--band", type=float, nargs=2, default=dsp.DEFAULT_BAND, metavar=("LO", "HI"))
-    p.add_argument("--gain", type=float, help="override amplifier gain (default from file / 11000)")
-    p.add_argument("--divider", type=float, help="override divider ratio (default from file / 0.5)")
-    p.add_argument("--epoch", type=float, default=2.0, help="epoch length for PSD / rejection (s)")
-    p.add_argument("--ptp-max", type=float, default=500.0,
-                   help="hard cap: reject epochs with filtered peak-to-peak above this (uV); 0 = off.\n"
-                        "Epochs > 4x the median peak-to-peak are rejected as well.")
-    p.add_argument("--out", type=Path, help="figure path (default: <file>.png)")
-    p.add_argument("--no-show", action="store_true", help="save the figure without opening a window")
+def main():
+    p = argparse.ArgumentParser(description="Filter, FFT and band powers vs dataset baseline")
+    p.add_argument("file", type=Path, help="recorder.py CSV or an EDF file")
+    p.add_argument("--channel", default="O1", help="EDF channel")
+    p.add_argument("--mains", type=float, default=50.0)
+    p.add_argument("--gain", type=float, default=GAIN)
+    p.add_argument("--divider", type=float, default=DIVIDER)
+    p.add_argument("--out", type=Path, help="figure path (default <file>.png)")
     a = p.parse_args()
 
-    if a.file.suffix.lower() == ".edf":
-        rec = dsp.load_edf(a.file, a.channel)
-    else:
-        rec = dsp.load_csv(a.file, gain=a.gain, divider=a.divider)
-    mains = a.mains or float(rec.meta.get("mains", dsp.DEFAULT_MAINS_HZ))
-    band = (float(a.band[0]), float(a.band[1]))
-    res = analyze(rec, mains, band, a.epoch, a.ptp_max or None)
-    res["mid_expect_mv"] = 2500.0 * float(rec.meta.get("divider", dsp.DEFAULT_DIVIDER))
-    print_report(res, mains)
-
-    stem = a.file.with_suffix("") if a.file.suffix.lower() != ".edf" else \
-        a.file.with_name(f"{a.file.stem}_{a.channel}")
-    out_png = a.out or stem.with_suffix(".png")
-    summary = {k: v for k, v in res.items() if not k.startswith("_")}
-    dsp.save_json(summary, out_png.with_suffix(".json"))
-    plot(rec, res, mains, band, out_png, show=not a.no_show)
+    uv, fs, clipped = load(a.file, a.channel, a.gain, a.divider)
+    filt = filter_eeg(uv, fs, a.mains, clipped)
+    bp, f, psd, used, total = band_powers(filt, fs, clipped)
+    base = load_baseline()
+    report(str(a.file), bp, used, total, 100 * clipped.mean(), hum_uv_rms(uv, fs, a.mains), base)
+    plot(a.file, uv, filt, fs, clipped, bp, used, total, base, a.mains,
+         a.out or a.file.with_suffix(".png"))
 
 
 if __name__ == "__main__":
