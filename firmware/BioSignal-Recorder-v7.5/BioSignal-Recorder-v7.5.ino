@@ -5,7 +5,7 @@
 // DOIT ESP32 DevKit V1, SD on the left (D32) side via HSPI:
 //   SCK=D14  MISO=D27  MOSI=D13  CS=D26  VCC=VIN (5V module w/ regulator; bare adapter -> 3V3, right side)  GND=GND
 // D33/D25 left free as a gap between the EEG input (D32) and the SPI lines. D12 avoided: boot strapping pin.
-// Reset (EN) = new recording in /EXG/rec_NNNN.csv, blue LED on. BOOT = close file, LED off (serial keeps streaming).
+// Reset (EN) = new session /EXG/SNNNN/rec_0001.csv, blue LED on. BOOT = close file, LED off (serial keeps streaming).
 // No/unusable SD card: LED stays off and it streams over serial only.
 
 const int EEG_PIN  = 32;  // ADC1, safe with WiFi/SPI
@@ -14,7 +14,7 @@ const int LED_PIN  = 2;   // onboard blue LED
 const int STOP_PIN = 0;   // BOOT button
 const int OVERSAMPLE = 4; // reads averaged per sample: cuts ADC noise, rough anti-alias
 const TickType_t SAMPLE_TICKS = pdMS_TO_TICKS(4);  // 250 Hz (1 ms FreeRTOS tick)
-const char *DIR = "/EXG"; // our own folder; nothing else on the card is touched
+const char *DIR = "/EXG"; // base folder on the SD card
 
 struct Sample { int64_t us; uint16_t adc; };
 QueueHandle_t q;
@@ -37,23 +37,52 @@ void sampler(void *)
   }
 }
 
-// Opens the next /EXG/rec_NNNN.csv. On any failure the recorder still streams over serial.
+// Creates /EXG, picks the next /EXG/SNNNN folder, and opens rec_0001.csv inside it.
+// On any failure the recorder still streams over serial.
 bool openSd()
 {
   sdSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-  if (!SD.begin(SD_CS, sdSpi, 1000000)) { Serial.println("SD FAIL: SD.begin (no card, wiring, power, or not FAT32) - serial only"); return false; }
+  if (!SD.begin(SD_CS, sdSpi, 1000000)) {
+    Serial.println("SD FAIL: SD.begin (no card, wiring, power, or not FAT32) - serial only");
+    return false;
+  }
   Serial.printf("SD ok: type %d, %llu MB\n", SD.cardType(), SD.cardSize() >> 20);
-  if (!SD.exists(DIR) && !SD.mkdir(DIR)) { Serial.println("SD FAIL: mkdir /EXG - serial only"); return false; }
+  if (!SD.exists(DIR) && !SD.mkdir(DIR)) {
+    Serial.println("SD FAIL: mkdir /EXG - serial only");
+    return false;
+  }
 
-  char name[24];
-  int i = 1;
-  for (; i < 10000; i++) {
-    snprintf(name, sizeof name, "%s/rec_%04d.csv", DIR, i);
+  char sessionDir[24];
+  int sIdx = 1;
+  for (; sIdx < 10000; sIdx++) {
+    snprintf(sessionDir, sizeof sessionDir, "%s/S%04d", DIR, sIdx);
+    if (!SD.exists(sessionDir)) break;
+  }
+  if (sIdx == 10000) {
+    Serial.println("SD FAIL: 10000 sessions - serial only");
+    return false;
+  }
+  if (!SD.mkdir(sessionDir)) {
+    Serial.println("SD FAIL: mkdir session - serial only");
+    return false;
+  }
+
+  char name[40];
+  int rIdx = 1;
+  for (; rIdx < 10000; rIdx++) {
+    snprintf(name, sizeof name, "%s/rec_%04d.csv", sessionDir, rIdx);
     if (!SD.exists(name)) break;
   }
-  if (i == 10000) { Serial.println("SD FAIL: 10000 files - serial only"); return false; }
+  if (rIdx == 10000) {
+    Serial.println("SD FAIL: 10000 files in session - serial only");
+    return false;
+  }
+
   f = SD.open(name, FILE_WRITE);
-  if (!f) { Serial.println("SD FAIL: open file - serial only"); return false; }
+  if (!f) {
+    Serial.println("SD FAIL: open file - serial only");
+    return false;
+  }
   Serial.printf("Recording to %s\n", name);
   f.println("elapsed_s,value");
   f.flush();
