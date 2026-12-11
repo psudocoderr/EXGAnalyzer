@@ -8,7 +8,7 @@ this README is gitignored: recordings are personal/subject data, not source.
 | Path | Written by | Contents |
 |------|------------|----------|
 | `data/EEG_Dataset/<Subject>/<Date>/<Task>/` | v2/v3 recorders (`eegrecorder-*.py`, `bridge/`) | Raw CSV runs + metadata. These scripts use `./EEG_Dataset` relative to the working directory, so run them from `data/`. |
-| `data/v7/`, `data/v7.5/` | `recorder/recorder.py` | `eeg_session_<YYYYMMDD_HHMMSS>.csv` (+ `.png` from `analyzer.py`) |
+| `data/v7/`, `data/v7.5/` | `recorder/recorder.py` | `eeg_session_<YYYYMMDD_HHMMSS>.csv` (+ `_analysis.png` and `_analysis.json` from `analyzer.py`) |
 
 Subfolders under a version (per subject, per test, per day) are free-form.
 
