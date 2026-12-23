@@ -1,0 +1,20 @@
+[workspace]
+authors = ["Nikhil <nikhilneils2@gmail.com>"]
+channels = ["conda-forge"]
+name = "recorder"
+platforms = ["linux-64"]
+version = "0.1.0"
+
+[tasks]
+viewer = "python -u ../analysis/Live_EEG_viewer_v3.py"
+web = "python -m http.server 8765 --bind 127.0.0.1 -d ../web"
+
+[dependencies]
+python = ">=3.15.2,<3.16"
+pyserial = ">=3.5,<4"
+numpy = ">=2.5.4,<3"
+scipy = ">=1.18.1,<2"
+pandas = ">=3.1.0,<4"
+matplotlib = ">=3.11.2,<4"
+websocket-client = ">=1.9.2,<2"
+tk = ">=8.6.13,<9"
