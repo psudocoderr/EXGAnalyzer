@@ -18,3 +18,15 @@ venv/
 
 # OS
 .DS_Store
+
+# EOG recordings and the per-person model trained from them
+eog_*.csv
+eog_model.json
+exg_*.csv
+
+# Test-folder recordings and plots
+/tests/*/recordings/
+/tests/*/images/
+
+# Editor tooling
+.serena/
