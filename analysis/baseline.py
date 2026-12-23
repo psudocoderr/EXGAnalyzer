@@ -7,7 +7,7 @@ natively). v2 gets the same CSVs through a µV loader patched in for its ADC-cou
 except PhysioNet, which v2 reads straight from the EDF.
 
 Usage:
-    python tests/analysis/baseline.py    # -> data/EEG_Dataset/baseline/{inputs,v1,v2}
+    python analysis/baseline.py    # -> data/EEG_Dataset/baseline/{inputs,v1,v2}
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 import numpy as np
 import pandas as pd
 
-HERE = Path(__file__).resolve().parents[2] / "analysis"  # where the analysers live
+HERE = Path(__file__).resolve().parent
 DATA = HERE.parent / "data" / "EEG_Dataset"
 OUT = DATA / "baseline"
 EDF_CHANNEL = "Oz"
