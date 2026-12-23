@@ -1,8 +1,8 @@
 # tests/
 
-Standalone sketches for trying out ADCs, boards and SD layouts. Each folder is a complete Arduino
+Standalone sketches for trying out ADCs and boards. Each folder is a complete Arduino
 sketch. For the main recorder versions see [docs/FIRMWARE.md](../docs/FIRMWARE.md); for the
-measurement plan see [docs/TESTING.md](../docs/TESTING.md).
+measurement plan see [docs/TESTING.md](../docs/TESTING.md). SD card sketches are on the `sd-card` branch.
 
 | Folder | Hardware | What it does |
 |---|---|---|
@@ -12,8 +12,6 @@ measurement plan see [docs/TESTING.md](../docs/TESTING.md).
 | `esp32-adc` | ESP32 DevKit V1 | Menu-driven diagnosis of the built-in ADC and the Pill |
 | `nrf52840-serial` | nRF52840, Pill on A0 | The v7 recorder: plain 12-bit values |
 | `nrf52840-framed` | nRF52840, Pill on A4 | 14 bit, oversampled, framed protocol with device timestamps |
-| `sd-flat` | ESP32 + SD card | First SD version: all recordings in one folder |
-| `sd-session` | ESP32 + SD card | Second SD version: one folder per session |
 
 ## Building
 
