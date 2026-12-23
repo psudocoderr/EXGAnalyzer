@@ -8,7 +8,7 @@ All sketches read a BioAmp EXG Pill and send samples over USB serial. The main v
 | Sketch | Board | Channels and pins | Serial output (115200 baud) |
 |---|---|---|---|
 | `BioSignal-Recorder-v7.4` | ESP32 | 1: GPIO34 | `value` |
-| `BioSignal-Recorder-v7.5` | ESP32 | 1: GPIO35 | `value` |
+| `BioSignal-Recorder-v7.5` | ESP32 | 1: GPIO32 | `value` |
 | `BioSignal-Recorder-v8` | ESP32 | 2: GPIO32, 33 | `ch1,ch2` |
 | `BioSignal-Recorder-v9` | ESP32 | 3: GPIO32, 33, 35 | `ch1,ch2,ch3` |
 | `BioSignal-Recorder-R4` | Arduino UNO R4 | 1: A5 | `value` (14 bit, 5 V) |
@@ -20,9 +20,8 @@ The comment at the top of the R4 sketch says A0, but the code reads **A5**. Wire
 
 ## Timing
 
-- **v7.4** checks `micros()` in `loop()`.
+- **v7.4 and v7.5** check `micros()` in `loop()`.
 - **v8, v9 and R4** wait for the next 4 ms slot, and resynchronise if they fall more than one slot behind.
-- **v7.5** waits a fixed 4 ms after each read, so it runs slightly below 250 Hz.
 
 ## Recording
 
