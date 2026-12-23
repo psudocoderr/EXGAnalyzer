@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EXG Monitor</title>
+<style>
+:root{
+  --bg:#f6f6f4; --surface:#ffffff; --border:#dcdcd7;
+  --text:#1b1b19; --muted:#6c6c66; --accent:#2f6f4f; --accent-text:#ffffff;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#131311; --surface:#1b1b19; --border:#333330;
+    --text:#e8e6e0; --muted:#98988f; --accent:#5fae82; --accent-text:#0d1a12;
+  }
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+     background:var(--bg);color:var(--text);padding:2rem 1.25rem}
+.wrap{max-width:1400px;margin:0 auto}
+/* One column per channel; stacks on narrow screens */
+#channels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 1rem}
+@media (max-width:820px){#channels{grid-template-columns:1fr}}
+h1{font-size:1.05rem;font-weight:600;letter-spacing:.01em}
+.meta{font-size:.78rem;color:var(--muted);margin-top:.25rem}
+.status{display:flex;align-items:center;gap:.45rem;font-size:.78rem;
+        color:var(--muted);margin-top:.7rem}
+.status .dot{width:6px;height:6px;border-radius:50%;background:var(--muted)}
+.status .dot.on{background:var(--accent)}
+.panel{background:var(--surface);border:1px solid var(--border);
+       border-radius:6px;padding:1.25rem;margin-top:1rem}
+.readout{display:flex;align-items:baseline;gap:.6rem}
+.readout .value{font:600 2.3rem/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+                 font-variant-numeric:tabular-nums}
+.readout .unit{font-size:.82rem;color:var(--muted)}
+.subreadouts{display:flex;gap:1.5rem;margin-top:.85rem;font-size:.78rem;color:var(--muted)}
+.subreadouts b{color:var(--text);font-variant-numeric:tabular-nums;font-weight:600}
+canvas{width:100%;height:200px;display:block;border-radius:4px}
+.controls{display:flex;gap:.75rem;flex-wrap:wrap;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:.3rem}
+label{font-size:.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+input,select{padding:.5rem .6rem;background:var(--bg);border:1px solid var(--border);
+             border-radius:4px;color:var(--text);font-size:.85rem}
+input[type=number]{width:100px}
+button{padding:.55rem 1rem;border:1px solid transparent;border-radius:4px;
+       font-size:.85rem;font-weight:600;cursor:pointer}
+button.primary{background:var(--accent);color:var(--accent-text)}
+button.secondary{background:transparent;border-color:var(--border);color:var(--text)}
+button:disabled{opacity:.4;cursor:not-allowed}
+.logline{font-size:.8rem;color:var(--muted);margin-top:.9rem}
+.logline b{color:var(--text)}
+.track{height:4px;background:var(--bg);border:1px solid var(--border);
+       border-radius:99px;margin-top:.5rem;overflow:hidden}
+.fill{height:100%;background:var(--accent);width:0%}
+.footnote{font-size:.72rem;color:var(--muted);margin-top:.8rem;line-height:1.5}
+.panel-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.6rem}
+.panel-title{font-size:.78rem;font-weight:600}
+.panel-sub{font-size:.75rem;color:var(--muted)}
+.panel-sub b{color:var(--text);font-variant-numeric:tabular-nums;font-weight:600}
+.caption{font-size:.72rem;color:var(--muted);margin-top:.5rem;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>EXG Monitor</h1>
+    <div class="meta" id="sensorLabel">Waiting for board…</div>
+    <div class="status">
+      <span class="dot" id="connDot"></span>
+      <span id="connText">Not connected</span>
+      <button class="secondary" id="connectBtn" style="padding:.25rem .7rem;font-size:.75rem">Connect</button>
+      <button class="secondary" id="filterBtn" style="padding:.25rem .7rem;font-size:.75rem" title="Off = raw signal everywhere: no notch, no band-pass, spectrum to Nyquist">Filters: on</button>
+      <label style="font-size:.75rem" title="BioAmp EXG Pill voltage gain, to show µV at the electrodes. Not confirmed from the datasheet: set it to your board's real gain.">Pill gain
+        <input id="gainIn" type="number" min="1" step="1" style="width:5rem"></label>
+      <span style="margin-left:auto" id="rateText"></span>
+    </div>
+  </header>
+
+  <div class="panel">
+    <div class="readout">
+      <span class="value" id="bigVal">--</span><span class="unit" id="bigUnit">raw</span>
+    </div>
+    <div class="subreadouts">
+      <div>Voltage <b id="voltVal">-- V</b></div>
+      <div>Samples <b id="totalSamples">0</b></div>
+    </div>
+  </div>
+
+  <!-- One group per channel, filled from the template below -->
+  <div id="channels"></div>
+  <template id="chTemplate"><div>
+    <h2 class="panel-title" style="margin-top:1.5rem"></h2>
+    <div class="panel">
+      <canvas class="graph"></canvas>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Frequency spectrum</span>
+        <span class="panel-sub">Peak <b class="peakFreq">-- Hz</b></span>
+      </div>
+      <canvas class="fftCanvas"></canvas>
+      <div class="caption">Collecting samples…</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Spectrogram</span>
+        <span class="panel-sub">0-45 Hz, 10 s history</span>
+      </div>
+      <canvas class="specCanvas"></canvas>
+    </div>
+  </div></template>
+
+  <div class="panel">
+    <div class="controls">
+      <div class="field">
+        <label>Duration</label>
+        <input id="durVal" type="number" min="1" max="28800" value="60">
+      </div>
+      <div class="field">
+        <label>Unit</label>
+        <select id="durUnit">
+          <option value="1" selected>Seconds</option>
+          <option value="60">Minutes</option>
+          <option value="3600">Hours</option>
+        </select>
+      </div>
+      <button class="primary" id="startBtn" disabled>Start logging</button>
+      <button class="secondary" id="stopBtn" disabled>Stop</button>
+    </div>
+    <div class="logline" id="logStatus">Not logging.</div>
+    <div class="track"><div class="fill" id="progressFill"></div></div>
+    <div class="footnote" id="memLabel">
+      The recording is kept in this tab and saved as a CSV when the timer
+      ends or you press Stop. Don't close or reload the tab while logging.
+      A replug mid-session shows up as a gap in time_ms.
+    </div>
+  </div>
+</div>
+
+<script>
+// ── Worker: parses every USB frame, runs the filters and spectra ───────
+const workerSrc = `
+  const MAX_POINTS = 750;
+  let totalSamples = 0, rateCount = 0;
+
+  setInterval(() => {
+    postMessage({ type: 'rate', hz: rateCount });
+    rateCount = 0;
+  }, 1000);
+
+  // ── Spectral analysis ──────────────────────────────────────────────
+  // Causal (not zero-phase) filtering, deliberately: this is a live view,
+  // so it only needs the settled steady-state response, the same way a
+  // real embedded filter (biquad, running continuously) behaves -- not
+  // the offline analyzer's block filtfilt over a whole recording.
+  let FS = 250, NCH = 0, VPC = 3.3 / 4095;   // set by the board's S:CFG on connect
+  const FFT_WINDOW = 1024;       // ~4 s at 250 Hz, ~7 s at 150 Hz -- main spectrum resolution
+  const SPEC_NPERSEG = 512;      // spectrogram column resolution
+  let FILTERS = true;             // "F:0"/"F:1" from the page: off = raw volts everywhere
+  let MAX_DISPLAY_HZ = 45;        // filters off: up to Nyquist, so mains hum (50/100 Hz) is visible
+  const ANALYSIS_INTERVAL_MS = 150;
+
+  // RBJ-cookbook biquads designed for whatever fs the board runs at (250 Hz on-chip ADC, 150 Hz ADS1115):
+  // Band-pass 0.5-45 Hz (4 biquads: 4th-order Butterworth high-pass 0.5 Hz + low-pass 45 Hz, Q pairs
+  // 0.5412/1.3066) -- the 0.5 Hz edge from Upside Down Labs' EEG Filter sketch, top kept at 45 Hz --
+  // plus two 50 Hz notches. Same band as recorder/analyzer.py.
+  function biquad(kind, f0, Q) {
+    const w = 2 * Math.PI * f0 / FS, cs = Math.cos(w), al = Math.sin(w) / (2 * Q), a0 = 1 + al;
+    const b = kind === 'lp' ? [(1 - cs) / 2, 1 - cs, (1 - cs) / 2]
+            : kind === 'hp' ? [(1 + cs) / 2, -(1 + cs), (1 + cs) / 2]
+            : [1, -2 * cs, 1];
+    return { b0: b[0] / a0, b1: b[1] / a0, b2: b[2] / a0, a1: -2 * cs / a0, a2: (1 - al) / a0 };
+  }
+  let NOTCH_SOS = [], BANDPASS_SOS = [], notchState = [], bpState = [], filteredBuf = [], dc0 = [];
+  let FFT_BINS = 0, SPEC_BINS = 0;
+
+  function configure(fs, nch, vpc) {
+    FS = fs; NCH = nch; VPC = vpc;
+    MAX_DISPLAY_HZ = FILTERS ? 45 : FS / 2;
+    NOTCH_SOS = [biquad('notch', 50, 8), biquad('notch', 50, 8)];
+    BANDPASS_SOS = [biquad('hp', 0.5, 0.5412), biquad('hp', 0.5, 1.3066),
+                    biquad('lp', 45, 0.5412), biquad('lp', 45, 1.3066)];
+    dc0 = new Array(NCH).fill(null);
+    notchState = Array.from({ length: NCH }, () => NOTCH_SOS.map(() => ({ z1: 0, z2: 0 })));
+    bpState = Array.from({ length: NCH }, () => BANDPASS_SOS.map(() => ({ z1: 0, z2: 0 })));
+    filteredBuf = Array.from({ length: NCH }, () => []);
+    FFT_BINS = binsUpTo(FFT_WINDOW, MAX_DISPLAY_HZ);
+    SPEC_BINS = binsUpTo(SPEC_NPERSEG, MAX_DISPLAY_HZ);
+  }
+
+  function biquadStep(sections, state, x) {
+    let y = x;
+    for (let i = 0; i < sections.length; i++) {
+      const s = sections[i], st = state[i];
+      const w = y - s.a1 * st.z1 - s.a2 * st.z2;
+      y = s.b0 * w + s.b1 * st.z1 + s.b2 * st.z2;
+      st.z2 = st.z1;
+      st.z1 = w;
+    }
+    return y;
+  }
+
+  function applyFilters(c, volts) {
+    if (!FILTERS) return volts;
+    // Start from the first sample's level: the 0.5 Hz high-pass would otherwise take seconds to
+    // absorb the Pill's ~2.5 V resting offset (a constant shift, removed by the high-pass anyway)
+    if (dc0[c] === null) dc0[c] = volts;
+    return biquadStep(BANDPASS_SOS, bpState[c], biquadStep(NOTCH_SOS, notchState[c], volts - dc0[c]));
+  }
+
+  function hannWindow(n) {
+    const w = new Float64Array(n);
+    for (let i = 0; i < n; i++) w[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1));
+    return w;
+  }
+  const HANN_FFT = hannWindow(FFT_WINDOW);
+  const HANN_SPEC = hannWindow(SPEC_NPERSEG);
+
+  // In-place iterative radix-2 FFT (Cooley-Tukey, decimation in time).
+  function fft(re, im) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) {
+        let t = re[i]; re[i] = re[j]; re[j] = t;
+        t = im[i]; im[i] = im[j]; im[j] = t;
+      }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const half = len >> 1;
+      const ang = -2 * Math.PI / len;
+      const wr0 = Math.cos(ang), wi0 = Math.sin(ang);
+      for (let i = 0; i < n; i += len) {
+        let cwr = 1, cwi = 0;
+        for (let k = 0; k < half; k++) {
+          const ur = re[i + k], ui = im[i + k];
+          const tr = re[i + k + half] * cwr - im[i + k + half] * cwi;
+          const ti = re[i + k + half] * cwi + im[i + k + half] * cwr;
+          re[i + k] = ur + tr; im[i + k] = ui + ti;
+          re[i + k + half] = ur - tr; im[i + k + half] = ui - ti;
+          const nwr = cwr * wr0 - cwi * wi0;
+          const nwi = cwr * wi0 + cwi * wr0;
+          cwr = nwr; cwi = nwi;
+        }
+      }
+    }
+  }
+
+  function magnitudeSpectrum(samples, n, window) {
+    const re = new Float64Array(n), im = new Float64Array(n);
+    for (let i = 0; i < n; i++) re[i] = samples[i] * window[i];
+    fft(re, im);
+    const bins = n / 2 + 1;
+    const mag = new Array(bins);
+    for (let k = 0; k < bins; k++) mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]) / n;
+    return mag;
+  }
+
+  // scipy-style PSD ('density' scaling): |X|^2 / (fs * sum(window^2)),
+  // doubled for the single-sided spectrum (all bins except DC/Nyquist).
+  function psdSpectrum(samples, n, window) {
+    const re = new Float64Array(n), im = new Float64Array(n);
+    let winPow = 0;
+    for (let i = 0; i < n; i++) { re[i] = samples[i] * window[i]; winPow += window[i] * window[i]; }
+    fft(re, im);
+    const scale = 1 / (FS * winPow);
+    const bins = n / 2 + 1;
+    const psd = new Array(bins);
+    for (let k = 0; k < bins; k++) {
+      let p = (re[k] * re[k] + im[k] * im[k]) * scale;
+      if (k > 0 && k < n / 2) p *= 2;
+      psd[k] = p;
+    }
+    return psd;
+  }
+
+  function binsUpTo(n, hz) {
+    const df = FS / n;
+    return Math.min(n / 2 + 1, Math.floor(hz / df) + 1);
+  }
+
+  setInterval(() => {
+    for (let c = 0; c < NCH; c++) analyse(c);
+  }, ANALYSIS_INTERVAL_MS);
+
+  function analyse(ch) {
+    const buf = filteredBuf[ch];
+    if (buf.length < FFT_WINDOW) {
+      postMessage({ type: 'analysisWaiting', ch, have: buf.length, need: FFT_WINDOW });
+      return;
+    }
+
+    const full = buf.slice(-FFT_WINDOW);
+    // Display only: drop the window's mean so a raw (unfiltered) DC offset doesn't swamp bin 0
+    const mu = full.reduce((a, b) => a + b, 0) / full.length;
+    for (let i = 0; i < full.length; i++) full[i] -= mu;
+    const fftMag = magnitudeSpectrum(full, FFT_WINDOW, HANN_FFT).slice(0, FFT_BINS);
+
+    let peakIdx = 1, peakVal = -1;
+    for (let k = 1; k < fftMag.length; k++) if (fftMag[k] > peakVal) { peakVal = fftMag[k]; peakIdx = k; }
+
+    const segment = full.slice(FFT_WINDOW - SPEC_NPERSEG);
+    const specCol = psdSpectrum(segment, SPEC_NPERSEG, HANN_SPEC).slice(0, SPEC_BINS);
+
+    postMessage({
+      type: 'analysis', ch,
+      fftMag, fftDf: FS / FFT_WINDOW,
+      peakHz: peakIdx * (FS / FFT_WINDOW),
+      specCol, specDf: FS / SPEC_NPERSEG
+    });
+  }
+
+  self.onmessage = (e) => {
+    const data = e.data;
+    if (!data || !data.length) return;
+    const prefix = data[0];
+
+    if (prefix === 'D') {
+      // Batched: "D" followed by one "v1,..,vN,t_ms\\n" line per sample
+      for (const line of data.slice(1).split('\\n')) {
+        const f = line.split(',');
+        if (!NCH || f.length !== NCH + 1) continue;
+        const v = f.slice(0, NCH).map(Number), filt = new Array(NCH);
+        const t = Number(f[NCH]);
+        totalSamples++; rateCount++;
+
+        for (let c = 0; c < NCH; c++) {
+          const fv = applyFilters(c, v[c] * VPC);
+          filt[c] = fv;
+          filteredBuf[c].push(fv);
+          if (filteredBuf[c].length > FFT_WINDOW) filteredBuf[c].shift();
+        }
+
+        postMessage({ type: 'graph', v, f: filt.slice(), t, total: totalSamples });
+      }
+
+    } else if (prefix === 'F') {
+      FILTERS = data[2] === '1';
+      MAX_DISPLAY_HZ = FILTERS ? 45 : FS / 2;
+      FFT_BINS = binsUpTo(FFT_WINDOW, MAX_DISPLAY_HZ);
+      SPEC_BINS = binsUpTo(SPEC_NPERSEG, MAX_DISPLAY_HZ);
+      notchState.forEach((ch) => ch.forEach((z) => { z.z1 = 0; z.z2 = 0; }));
+      bpState.forEach((ch) => ch.forEach((z) => { z.z1 = 0; z.z2 = 0; }));
+      filteredBuf.forEach((b) => { b.length = 0; });   // don't mix filtered and raw in one FFT window
+      dc0.fill(null);
+
+    } else if (prefix === 'S') {
+      const parts = data.slice(2).split(':');
+      const kind = parts[0];
+
+      if (kind === 'CFG') {
+        // S:CFG:<ads|adc|adc14|adc16>:<nch>:<fs>
+        const src = parts[1], nch = parseInt(parts[2], 10), fs = parseInt(parts[3], 10);
+        configure(fs, nch, { ads: 4.096 / 32768, adc: 3.3 / 4095, adc14: 5 / 16383, adc16: 3.3 / 65535 }[src]);
+        postMessage({ type: 'cfg', src, nch, fs, vpc: VPC });
+
+      }
+    }
+  };
+`;
+
+const workerUrl = URL.createObjectURL(new Blob([workerSrc], { type: 'application/javascript' }));
+const worker = new Worker(workerUrl);
+
+// ── DOM refs ─────────────────────────────────────────────────────────
+const connDot = document.getElementById('connDot');
+const connText = document.getElementById('connText');
+const rateText = document.getElementById('rateText');
+const bigVal = document.getElementById('bigVal');
+const bigUnit = document.getElementById('bigUnit');
+const sensorLabel = document.getElementById('sensorLabel');
+const voltVal = document.getElementById('voltVal');
+const totalSamplesEl = document.getElementById('totalSamples');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const durVal = document.getElementById('durVal');
+const durUnit = document.getElementById('durUnit');
+const logStatus = document.getElementById('logStatus');
+const connectBtn = document.getElementById('connectBtn');
+const progressFill = document.getElementById('progressFill');
+
+// ── Per-channel views: DOM from the template + that channel's draw state ─
+const MAX_POINTS = 750;
+const PINS = ['A0', 'A1', 'A2', 'A3', 'A4', 'A5', '', ''];   // FRDM-MCXA156 Arduino header
+// Per S:CFG source: dashboard label, full-scale raw code, channel names
+const SOURCES = {
+  ads: { name: 'ADS1115 16-bit', full: 32767, pins: (c) => 'ADS A' + (c % 4) + (c >= 4 ? ' (0x49)' : '') },
+  adc: { name: 'MCXA156 ADC 12-bit', full: 4095, pins: (c) => PINS[c] },
+  adc16: { name: 'MCXA156 ADC 16-bit', full: 65535, pins: (c) => PINS[c] },   // lpadc.overlay: CH1 = A0
+  adc14: { name: 'UNO R4 ADC 14-bit', full: 16383, pins: (c) => PINS[c] },   // 5 V AVCC0, CH1 = A0
+};
+let views = [], cfgKey = '', vpc = 3.3 / 4095, cfg = null, fullScale = 4095;
+
+// Filter switch + Pill gain (µV at the electrodes = ADC volts / gain). Both persist across reloads.
+const TRACE_UV = 100;
+let filtersOn = localStorage.getItem('filtersOn') !== '0';
+let pillGain = Number(localStorage.getItem('pillGain')) || 1000;   // assumed default: set your board's real gain
+const filterBtn = document.getElementById('filterBtn'), gainIn = document.getElementById('gainIn');
+gainIn.value = pillGain;
+gainIn.addEventListener('change', () => {
+  pillGain = Math.max(1, Number(gainIn.value) || 1000);
+  gainIn.value = pillGain;
+  localStorage.setItem('pillGain', pillGain);
+});
+function applyFilterSwitch() {
+  filterBtn.textContent = 'Filters: ' + (filtersOn ? 'on' : 'off');
+  gainIn.disabled = !filtersOn;
+  worker.postMessage('F:' + (filtersOn ? 1 : 0));
+  // the spectrum's range and scale change completely: restart the held scales and the trace
+  views.forEach((v) => { v.fftMax = 1e-9; v.specRunMax = 1e-9; v.settleUntil = performance.now() + 3000; v.drawBuf.length = 0; });
+}
+filterBtn.textContent = 'Filters: ' + (filtersOn ? 'on' : 'off');
+gainIn.disabled = !filtersOn;
+filterBtn.addEventListener('click', () => {
+  filtersOn = !filtersOn;
+  localStorage.setItem('filtersOn', filtersOn ? '1' : '0');
+  applyFilterSwitch();
+});
+
+// Rebuilt only when the board's source / channel count / rate actually changed (not on every reconnect)
+function buildViews({ src, nch, fs, vpc: v }) {
+  cfg = { src, nch, fs };
+  if (dev && !rec) startBtn.disabled = false;
+  vpc = v;
+  const S = SOURCES[src] || SOURCES.adc;
+  sensorLabel.textContent = S.name + ' · ' + nch + ' ch · ' + fs + ' Hz';
+  bigUnit.textContent = 'raw / ' + S.full;
+  fullScale = S.full;
+  const key = src + nch + ':' + fs;
+  if (key === cfgKey) return;
+  cfgKey = key;
+  document.getElementById('channels').replaceChildren();
+  views = Array.from({ length: nch }, (_, c) => makeView('CH' + (c + 1) + ' · ' + S.pins(c)));
+  resizeCanvas();
+}
+
+function makeView(title) {
+  const frag = document.getElementById('chTemplate').content.cloneNode(true);
+  const q = (sel) => frag.querySelector(sel);
+  q('h2').textContent = title;
+  const v = {
+    canvas: q('.graph'), fftCanvas: q('.fftCanvas'), specCanvas: q('.specCanvas'),
+    peakFreqEl: q('.peakFreq'), fftCaption: q('.caption'),
+    drawBuf: [], specMatrix: null, specRows: 0, specHistoryCanvas: null, specHistoryCtx: null,
+    specRunMax: 1e-9, fftMax: 1e-9, settleUntil: performance.now() + 3000,
+  };
+  v.ctx = v.canvas.getContext('2d');
+  v.fftCtx = v.fftCanvas.getContext('2d');
+  v.specCtx = v.specCanvas.getContext('2d');
+  // Scales are fixed (trace) or peak-hold (spectrum, spectrogram); double-click to reset a held scale
+  const reset = () => { v.fftMax = 1e-9; v.specRunMax = 1e-9; v.settleUntil = performance.now() + 3000; };
+  v.fftCanvas.addEventListener('dblclick', reset);
+  v.specCanvas.addEventListener('dblclick', reset);
+  document.getElementById('channels').appendChild(frag);
+  return v;
+}
+
+worker.onmessage = (e) => {
+  const msg = e.data;
+  switch (msg.type) {
+    case 'cfg':
+      buildViews(msg);
+      applyFilterSwitch();   // the worker starts filtered; re-send a saved "off"
+      break;
+
+    case 'graph':
+      views.forEach((view, c) => {
+        view.drawBuf.push({ v: msg.v[c], f: msg.f[c], t: msg.t });
+        if (view.drawBuf.length > MAX_POINTS) view.drawBuf.shift();
+      });
+      bigVal.textContent = msg.v.join(' · ');
+      voltVal.textContent = msg.v.map((x) => (x * vpc).toFixed(3)).join(' / ') + ' V';
+      totalSamplesEl.textContent = msg.total.toLocaleString();
+      if (rec) recordSample(msg);
+      break;
+
+    case 'rate':
+      rateText.textContent = msg.hz + ' Hz';
+      break;
+
+    case 'analysisWaiting':
+      views[msg.ch].fftCaption.textContent = 'Collecting samples… ' + Math.round(100 * msg.have / msg.need) + '%';
+      break;
+
+    case 'analysis':
+      views[msg.ch].fftCaption.textContent = '';
+      drawFFT(views[msg.ch], msg.fftMag, msg.fftDf, msg.peakHz);
+      pushSpecColumn(views[msg.ch], msg.specCol, msg.specDf);
+      break;
+  }
+};
+
+// ── Recording: kept in this tab, saved as CSV (same columns as v9's) ─────
+let rec = null;   // { target, n, nch, ads, t: Uint32Array, v: Uint16Array }
+
+function startRec(sec) {
+  const target = sec * cfg.fs;
+  rec = { target, n: 0, nch: cfg.nch, ads: cfg.src === 'ads',
+          t: new Uint32Array(target), v: new Uint16Array(target * cfg.nch) };
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+  progressFill.style.width = '0%';
+  logStatus.textContent = 'Logging… ' + sec + 's remaining';
+}
+
+function recordSample(msg) {
+  if (msg.v.length !== rec.nch) return;   // board rebooted into another config mid-session
+  rec.t[rec.n] = msg.t;
+  rec.v.set(msg.v, rec.n * rec.nch);
+  if (++rec.n === rec.target) { finishRec('Complete'); return; }
+  if (rec.n % 25) return;
+  progressFill.style.width = (100 * rec.n / rec.target) + '%';
+  logStatus.textContent = 'Logging… ' + Math.ceil((rec.target - rec.n) / cfg.fs) + 's remaining';
+}
+
+function finishRec(label) {
+  const r = rec;
+  rec = null;
+  startBtn.disabled = !(dev && cfg);
+  stopBtn.disabled = true;
+  if (label === 'Complete') progressFill.style.width = '100%';
+  setTimeout(() => { progressFill.style.width = '0%'; }, 4000);
+  if (!r.n) { logStatus.textContent = label + ': no samples.'; return; }
+
+  // Header names the source: chN = on-chip ADC counts (0..4095), adsN = ADS1115 counts (125 uV)
+  const parts = ['sample,time_ms' + Array.from({ length: r.nch }, (_, c) => (r.ads ? ',ads' : ',ch') + (c + 1)).join('') + '\n'];
+  for (let i = 0; i < r.n; i += 10000) {   // chunked: one giant string fails on long sessions
+    let chunk = '';
+    for (let j = i; j < Math.min(r.n, i + 10000); j++)
+      chunk += j + ',' + (r.t[j] - r.t[0]) + ',' + r.v.subarray(j * r.nch, (j + 1) * r.nch).join(',') + '\n';
+    parts.push(chunk);
+  }
+  const url = URL.createObjectURL(new Blob(parts, { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'eeg' + r.nch + '_' + new Date().toLocaleString('sv').replace(' ', '_').replaceAll(':', '-') + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+  logStatus.innerHTML = label + ': <b>' + r.n.toLocaleString() + '</b> samples saved to this device.';
+}
+
+window.addEventListener('beforeunload', (e) => { if (rec) e.preventDefault(); });
+
+// ── Web Serial: the board's USB-serial port (UNO R4 WiFi: /dev/ttyACM0), 921600 baud.
+// Frames are wrapped in NULs (BioSignal-Recorder-unor4.ino): split on NUL, hand each to the worker.
+let dev = null;
+
+function setDot(on) {
+  connDot.classList.toggle('on', on);
+  connText.textContent = on ? 'Connected' : 'Not connected';
+  connectBtn.hidden = on;
+  if (!on) startBtn.disabled = true;   // a running recording keeps going and resumes on replug
+}
+
+// Two board protocols on the same Connect button:
+//   framed: 921600 baud, NUL-wrapped S:CFG / D frames after we send "s" (BioSignal-Recorder-unor4.ino)
+//   plain:  115200 baud, one value per line, nothing to ask (firmware/BioSignal-Recorder-R4, v7.5-style).
+//           Plain is fed to the worker as a 1-ch adc14 (UNO R4: 14 bit, 5 V) 250 Hz stream.
+// Framed is tried first; no S:CFG within 2 s -> reopen as plain.
+const PLAIN_CFG = 'S:CFG:adc14:1:250', PLAIN_PERIOD_MS = 4, PLAIN_BATCH = 10;
+
+async function openSerial(p, plain = false) {
+  if (dev) return;
+  dev = p;
+  let r, w, ask, giveUp, busy = false, retryPlain = false;
+  try {
+    await p.open({ baudRate: plain ? 115200 : 921600, bufferSize: 65536 });   // must match the sketch's baud
+    setDot(true);
+    r = p.readable.getReader();
+    let gotCfg = false, buf = '', idx = 0, batch = '';
+    if (plain) {
+      worker.postMessage(PLAIN_CFG);
+    } else {
+      w = p.writable.getWriter();
+      const start = () => w.write(new TextEncoder().encode('s'));   // board answers S:CFG, then D frames
+      start();
+      ask = setInterval(() => gotCfg || start(), 500);   // opening the port can reset the board: ask again
+      giveUp = setTimeout(() => { if (!gotCfg) { retryPlain = true; r.cancel(); } }, 2000);
+    }
+    const dec = new TextDecoder();
+    while (dev === p) {
+      const { value, done } = await r.read();
+      if (done) break;
+      const parts = (buf + dec.decode(value, { stream: true })).split(plain ? '\n' : '\0');
+      buf = parts.pop();
+      for (const f of parts) {
+        if (plain) {
+          const v = parseFloat(f);
+          if (Number.isNaN(v)) continue;
+          batch += Math.round(v) + ',' + idx++ * PLAIN_PERIOD_MS + '\n';
+          if (idx % PLAIN_BATCH === 0) { worker.postMessage('D' + batch); batch = ''; }
+          continue;
+        }
+        if (!f) continue;
+        if (f.startsWith('S:CFG')) gotCfg = true;
+        worker.postMessage(f);
+      }
+    }
+  } catch (err) {
+    console.warn('Serial:', err);
+    busy = err.name === 'InvalidStateError' || err.name === 'NetworkError';
+  }
+  clearInterval(ask);
+  clearTimeout(giveUp);
+  try { r?.releaseLock(); w?.releaseLock(); await p.close(); } catch {}
+  if (dev === p) { dev = null; setDot(false); }
+  if (busy) connText.textContent = 'Port busy: close recorder.py / Serial Monitor, then Connect';
+  else if (retryPlain) openSerial(p, true);
+}
+
+if (!('serial' in navigator)) {
+  connText.textContent = 'This browser has no Web Serial: use Chrome or Edge, over https or localhost';
+  connectBtn.hidden = true;
+} else {
+  connectBtn.addEventListener('click', async () => {
+    try { openSerial(await navigator.serial.requestPort()); } catch {}
+  });
+  navigator.serial.addEventListener('connect', (e) => openSerial(e.target));
+  navigator.serial.getPorts().then((ps) => { if (ps[0]) openSerial(ps[0]); });   // already granted: auto-connect
+}
+
+startBtn.addEventListener('click', () => {
+  if (!dev || !cfg) { alert('Not connected.'); return; }
+  const val = parseInt(durVal.value, 10);
+  const unit = parseInt(durUnit.value, 10);
+  if (!val || val <= 0) { alert('Enter a valid duration.'); return; }
+  startRec(val * unit);
+});
+
+stopBtn.addEventListener('click', () => { if (rec) finishRec('Stopped'); });
+
+// ── Canvas: plain-line trace, colors read from the active theme ────────
+function resizeCanvas() {
+  for (const v of views) {
+    for (const c of [v.canvas, v.fftCanvas, v.specCanvas]) {
+      c.width = c.clientWidth * devicePixelRatio;
+      c.height = c.clientHeight * devicePixelRatio;
+    }
+  }
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function themeColor(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  views.forEach(drawTrace);
+}
+
+function drawTrace({ canvas, ctx, drawBuf }) {
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (drawBuf.length < 2) return;
+
+  // Fixed y-axes, never rescaled:
+  //   filters on:  filtered signal in µV at the electrodes (ADC volts / Pill gain), ±100 µV
+  //   filters off: raw ADC counts over the full range, so rail clipping shows as flat edges
+  const val = filtersOn ? (s) => s.f * 1e6 / pillGain : (s) => s.v;
+  const mn = filtersOn ? -TRACE_UV : 0, mx = filtersOn ? TRACE_UV : fullScale;
+  const unit = filtersOn ? ' µV' : '';
+
+  ctx.strokeStyle = themeColor('--border');
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const y = (h / 4) * i;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+
+  // Value axis (left) and time axis (right), read off the actual buffered
+  // span -- not a fixed assumption -- so labels stay correct even before
+  // the buffer is full or if the sample rate ever changes.
+  ctx.fillStyle = themeColor('--muted');
+  ctx.font = (9 * devicePixelRatio) + 'px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText((filtersOn ? '+' : '') + Math.round(mx) + unit, 4 * devicePixelRatio, 11 * devicePixelRatio);
+  ctx.fillText(Math.round(mn) + unit + (filtersOn ? '' : ' (raw counts, filters off)'), 4 * devicePixelRatio, h - 4 * devicePixelRatio);
+  ctx.textAlign = 'right';
+  const spanS = ((drawBuf[drawBuf.length - 1].t - drawBuf[0].t) / 1000).toFixed(1);
+  ctx.fillText('now', w - 4 * devicePixelRatio, 11 * devicePixelRatio);
+  ctx.fillText('-' + spanS + 's', w - 4 * devicePixelRatio, h - 4 * devicePixelRatio);
+
+  ctx.strokeStyle = themeColor('--accent');
+  ctx.lineWidth = 1.6 * devicePixelRatio;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  // Index against the buffer's own length, not the fixed capacity -- so the
+  // trace fills the full canvas width immediately instead of starting
+  // squeezed into the left edge while the buffer is still warming up.
+  const lastIdx = drawBuf.length - 1;
+  for (let i = 0; i < drawBuf.length; i++) {
+    const x = (i / lastIdx) * w;
+    const y = h - ((val(drawBuf[i]) - mn) / (mx - mn)) * h;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+draw();
+
+// ── Frequency spectrum: line chart with EEG-band boundary guides ───────
+const BAND_BOUNDS = [0.5, 4, 8, 13, 30, 45];
+const BAND_LABELS = ['Delta', 'Theta', 'Alpha', 'Beta', 'Gamma'];
+
+function drawFFT(view, mag, df, peakHz) {
+  const { fftCanvas, fftCtx, peakFreqEl } = view;
+  const w = fftCanvas.width, h = fftCanvas.height;
+  fftCtx.clearRect(0, 0, w, h);
+  if (!mag.length) return;
+
+  // Peak-hold scale: grows on a new maximum, never shrinks (double-click the chart to reset)
+  // First 3 s follow the signal, so the filters' start-up ringing isn't held as the peak
+  if (performance.now() < view.settleUntil) view.fftMax = 1e-9;
+  for (const m of mag) if (m > view.fftMax) view.fftMax = m;
+  const mx = view.fftMax;
+  const maxHz = (mag.length - 1) * df;
+
+  fftCtx.strokeStyle = themeColor('--border');
+  fftCtx.fillStyle = themeColor('--muted');
+  fftCtx.font = (9 * devicePixelRatio) + 'px sans-serif';
+  fftCtx.lineWidth = 1;
+  fftCtx.textAlign = 'left';
+  for (let i = 0; i < BAND_BOUNDS.length; i++) {
+    const x = (BAND_BOUNDS[i] / maxHz) * w;
+    fftCtx.beginPath(); fftCtx.moveTo(x, 0); fftCtx.lineTo(x, h); fftCtx.stroke();
+    if (BAND_LABELS[i]) fftCtx.fillText(BAND_LABELS[i], x + 3 * devicePixelRatio, 11 * devicePixelRatio);
+  }
+
+  // Hz axis (bottom) and a magnitude scale reference (top-right), so the
+  // chart reads as an actual spectrum rather than an unlabeled squiggle.
+  for (const hz of [0, 10, 20, 30, 40]) {
+    if (hz > maxHz) continue;
+    const x = (hz / maxHz) * w;
+    fftCtx.fillText(hz + 'Hz', x + 2 * devicePixelRatio, h - 3 * devicePixelRatio);
+  }
+  fftCtx.textAlign = 'right';
+  fftCtx.fillText('max ' + mx.toExponential(1) + ' V', w - 4 * devicePixelRatio, 11 * devicePixelRatio);
+
+  fftCtx.strokeStyle = themeColor('--accent');
+  fftCtx.lineWidth = 1.4 * devicePixelRatio;
+  fftCtx.lineJoin = 'round';
+  fftCtx.beginPath();
+  for (let k = 0; k < mag.length; k++) {
+    const x = (k / (mag.length - 1)) * w;
+    const y = h - (mag[k] / (mx * 1.15)) * h;
+    k === 0 ? fftCtx.moveTo(x, y) : fftCtx.lineTo(x, y);
+  }
+  fftCtx.stroke();
+
+  peakFreqEl.textContent = peakHz.toFixed(1) + ' Hz';
+}
+
+// ── Spectrogram: scrolling waterfall, rebuilt from a small value matrix ─
+// (rebuilding the whole offscreen image each tick is trivial at this size
+// and avoids drawImage-onto-itself aliasing hazards).
+const SPEC_HISTORY_COLS = 67; // ~10 s at the worker's 150 ms analysis tick
+const ANALYSIS_INTERVAL_MS = 150; // must match the worker's ANALYSIS_INTERVAL_MS
+const SPEC_HISTORY_S = ((SPEC_HISTORY_COLS * ANALYSIS_INTERVAL_MS) / 1000).toFixed(0);
+
+// Text chip with its own dark backing, since the heatmap underneath it can
+// be anywhere from dark purple to bright yellow -- plain themed text alone
+// wouldn't stay legible against it.
+function labelChip(c, text, x, y, align) {
+  c.font = (9 * devicePixelRatio) + 'px sans-serif';
+  c.textAlign = align;
+  const pad = 3 * devicePixelRatio;
+  const bw = c.measureText(text).width + pad * 2;
+  const bh = 13 * devicePixelRatio;
+  const bx = align === 'right' ? x - bw + pad : x - pad;
+  c.fillStyle = 'rgba(0,0,0,0.55)';
+  c.fillRect(bx, y - bh + 4 * devicePixelRatio, bw, bh);
+  c.fillStyle = '#f4f4f2';
+  c.fillText(text, x, y);
+}
+
+function viridisApprox(t) {
+  const stops = [
+    [0.00, 68, 1, 84], [0.25, 59, 82, 139], [0.50, 33, 145, 140],
+    [0.75, 94, 201, 98], [1.00, 253, 231, 37]
+  ];
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, r0, g0, b0] = stops[i], [t1, r1, g1, b1] = stops[i + 1];
+    if (t >= t0 && t <= t1) {
+      const f = (t - t0) / (t1 - t0);
+      return [Math.round(r0 + f * (r1 - r0)), Math.round(g0 + f * (g1 - g0)), Math.round(b0 + f * (b1 - b0))];
+    }
+  }
+  const last = stops[stops.length - 1];
+  return [last[1], last[2], last[3]];
+}
+
+function pushSpecColumn(view, specCol, specDf) {
+  // Per-channel state lives on the view; unpack it, write the mutable parts back at the end
+  let { specMatrix, specRows, specHistoryCanvas, specHistoryCtx, specRunMax, specCanvas, specCtx } = view;
+  if (!specMatrix || specRows !== specCol.length) {
+    specRows = specCol.length;
+    specMatrix = new Float64Array(specRows * SPEC_HISTORY_COLS);
+    specHistoryCanvas = document.createElement('canvas');
+    specHistoryCanvas.width = SPEC_HISTORY_COLS;
+    specHistoryCanvas.height = specRows;
+    specHistoryCtx = specHistoryCanvas.getContext('2d');
+  }
+
+  for (let r = 0; r < specRows; r++) {
+    const base = r * SPEC_HISTORY_COLS;
+    for (let c = 0; c < SPEC_HISTORY_COLS - 1; c++) specMatrix[base + c] = specMatrix[base + c + 1];
+    specMatrix[base + SPEC_HISTORY_COLS - 1] = specCol[r];
+  }
+
+  let colMax = 0;
+  for (const p of specCol) if (p > colMax) colMax = p;
+  if (performance.now() < view.settleUntil) specRunMax = 1e-12;   // first 3 s: skip filter start-up ringing
+  specRunMax = Math.max(colMax, specRunMax, 1e-12);   // peak-hold, no decay: colors stay put (dblclick resets)
+
+  const img = specHistoryCtx.createImageData(SPEC_HISTORY_COLS, specRows);
+  for (let r = 0; r < specRows; r++) {
+    const bin = specRows - 1 - r; // low frequency at the bottom
+    for (let c = 0; c < SPEC_HISTORY_COLS; c++) {
+      const val = specMatrix[bin * SPEC_HISTORY_COLS + c];
+      const norm = Math.max(0, (val / specRunMax - 0.001) / (1 - 0.001));
+      const [rr, gg, bb] = viridisApprox(norm);
+      const o = (r * SPEC_HISTORY_COLS + c) * 4;
+      img.data[o] = rr; img.data[o + 1] = gg; img.data[o + 2] = bb; img.data[o + 3] = 255;
+    }
+  }
+  specHistoryCtx.putImageData(img, 0, 0);
+
+  const w = specCanvas.width, h = specCanvas.height;
+  specCtx.imageSmoothingEnabled = true;
+  specCtx.clearRect(0, 0, w, h);
+  specCtx.drawImage(specHistoryCanvas, 0, 0, w, h);
+
+  const topHz = Math.round((specRows - 1) * specDf);
+  labelChip(specCtx, topHz + 'Hz', 4 * devicePixelRatio, 13 * devicePixelRatio, 'left');
+  labelChip(specCtx, '0Hz', 4 * devicePixelRatio, h - 4 * devicePixelRatio, 'left');
+  labelChip(specCtx, 'now', w - 4 * devicePixelRatio, 13 * devicePixelRatio, 'right');
+  labelChip(specCtx, '-' + SPEC_HISTORY_S + 's', w - 4 * devicePixelRatio, h - 4 * devicePixelRatio, 'right');
+  Object.assign(view, { specMatrix, specRows, specHistoryCanvas, specHistoryCtx, specRunMax });
+}
+</script>
+</body>
+</html>
