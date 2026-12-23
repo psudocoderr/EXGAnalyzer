@@ -1,7 +1,11 @@
 """python test_filter.py -- notches must remove real hum but leave a clean signal's EEG bands alone."""
+import sys
+from pathlib import Path
+
 import numpy as np
 from scipy.signal import welch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analysis"))
 from analyzer import filter_signal
 
 

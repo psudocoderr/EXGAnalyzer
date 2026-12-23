@@ -1,52 +1,67 @@
-# analysis/
+# Analysis
 
-Offline analysers and live viewers. Recording is done by `recorder/recorder.py`.
+Three ways to look at a recording, from quickest to most detailed.
 
-| Script | Use it for |
-|---|---|
-| `simple_analyser.py` | A quick look: prints every raw value and the FFT, saves a two-panel PNG |
-| `analyzer.py` (v1) | Filtered trace, power spectrum and spectrogram for every channel |
-| `analyzer_v2.py` (v2) | One channel in depth: clipping, artifact windows, band powers, JSON summary. Also reads EDF |
-| `Live_EEG_viewer.py` (v1) | Live trace and FFT from an ESP32 at 115200 baud |
-| `Live_EEG_viewer_v2.py` (v2) | v1 plus a rolling spectrogram |
-| `Live_EEG_viewer_v3.py` (v3) | v2 for the Arduino UNO R4 (5 V reference, `/dev/ttyACM0`) |
-| `qc.py` | PASS/FAIL scores against [docs/TESTING.md](../docs/TESTING.md) |
-| `eog_app.py` | Live eye-movement and blink detection with per-person training |
-| `baseline.py` | Runs v1 and v2 over the public datasets in `data/EEG_Dataset` |
-| `test_filter.py`, `test_simple_analyser.py` | Filter checks; each prints `ok` |
+| Script | Shows | Best for |
+|---|---|---|
+| [`simple_analyser.py`](simple_analyser.py) | Raw values and FFT | A quick check |
+| [`analyzer.py`](analyzer.py) | Filtered signal, power spectrum, spectrogram | Everyday use, all channels |
+| [`analyzer_v2.py`](analyzer_v2.py) | The above plus clipping, artifacts, mains and band powers | One channel in depth |
 
-`qc.py`, `eog_app.py` and `test_filter.py` import `analyzer.py`, so keep them in this folder.
+## Setup
+
+```bash
+pip install -r requirements.txt
+pip install mne          # analyzer_v2.py only
+```
+
+Run the commands below from the top of the repo. Each script saves a PNG next to the recording and
+opens it in a window.
 
 ## Simple analyser
 
 ```bash
-python analysis/simple_analyser.py data/v7.5/session.csv
-python analysis/simple_analyser.py data/v7.5/session.csv --channel 2 --no-plot
-python analysis/simple_analyser.py R0001/data.csv --fs 250    # SD recording that was paused
+python analysis/simple_analyser.py recording.csv
 ```
 
-It applies a 0.5 Hz high-pass, which removes DC and electrode drift, and a 48-52 Hz band-stop,
-which removes mains. The printed raw values are unfiltered. Unreadable lines, which a power cut
-can leave in an SD recording, are skipped and counted.
+Prints every raw value, then the FFT in 1 Hz steps.
 
-## The other analysers
+- **Filters:** 0.5 Hz high-pass (removes drift) and 48-52 Hz band-stop (removes mains). They apply to the FFT only.
+- **Options:** `--channel 2`, `--fs 250`, `--no-plot`
+- For an SD recording that was paused, pass `--fs 250`. Lines damaged by a power cut are skipped and counted.
+
+![Simple analyser output](../images/example_simple_analyser.png)
+
+## Analyser
 
 ```bash
-python analysis/analyzer.py --csv data/v7.5/session.csv
-python analysis/analyzer_v2.py --file data/v7.5/session.csv --fs 250
-python analysis/qc.py data/v8/T0a/*.csv
+python analysis/analyzer.py --csv recording.csv
 ```
 
-- `analyzer.py` and `qc.py` read the ADC scale from the `.cfg` file next to the CSV. Without one
-  they assume 12 bit and 3.3 V.
-- `analyzer_v2.py` always assumes 12 bit and 3.3 V for CSV files, so its voltages are wrong for UNO R4 data.
-- Neither `analyzer.py` nor `qc.py` can load a CSV with corrupted lines.
-- The viewers have the serial port and scaling as constants at the top of the file.
-- The viewers read one value per line, so they do not work with v8 or v9 output.
-- `Live_EEG_viewer_v3.py` still assumes 12 bit. The R4 sketch now sends 14 bit, so set `ADC_MAX = 16383.0`
-  there or its voltages read about 4 times too high.
+- **Filters:** 0.5-45 Hz band-pass, plus a notch wherever mains hum is actually found.
+- **Options:** `--output plot.png`, and `--fs` for files with a sample index instead of time
+- Voltages use the `.cfg` file that `recorder.py --adc` saves with the recording. Without one, it assumes 12 bit and 3.3 V.
 
-## Dependencies
+![Analyser output](../images/example_analyzer.png)
 
-`requirements.txt` covers everything except `mne` (`analyzer_v2.py`, `baseline.py`),
-`pyarrow` (`baseline.py`) and `PyQt5` (`eog_app.py`).
+## Analyser v2
+
+```bash
+python analysis/analyzer_v2.py --file recording.csv --fs 250
+python analysis/analyzer_v2.py --file recording.edf --channel Oz
+```
+
+Also saves a JSON summary with the band powers and every artifact it found.
+
+- **Filters:** 1-40 Hz band-pass (`--l-freq`, `--h-freq`) and a 50 or 60 Hz notch, chosen automatically.
+- **Options:** `--gain` for microvolts at the electrode, `--tmin` / `--tmax` for part of a recording, `--no-show`
+- CSV files are always read as 12 bit and 3.3 V, so voltages are wrong for UNO R4 recordings.
+
+![Analyser v2 output](../images/example_analyzer_v2.png)
+
+## About the examples
+
+All three plots show the same minute of eyes-closed EEG (electrode Oz), with the expected alpha peak near
+10 Hz. The data is subject S001, run R02 of the public
+[EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) on PhysioNet, not a
+recording from this hardware.
