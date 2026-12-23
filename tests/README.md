@@ -1,6 +1,6 @@
 # tests/
 
-Standalone sketches for trying out ADCs, boards and SD layouts. Each folder except `analysis` is a complete Arduino
+Standalone sketches for trying out ADCs, boards and SD layouts. Each folder is a complete Arduino
 sketch. For the main recorder versions see [docs/FIRMWARE.md](../docs/FIRMWARE.md); for the
 measurement plan see [docs/TESTING.md](../docs/TESTING.md).
 
@@ -67,13 +67,3 @@ and 35. Open the serial monitor at 115200 baud; it runs once and ends with `ALL 
   but switched off. Its delay is added on top of the read time, so it runs slightly below 250 Hz.
 - `nrf52840-framed` needs `recorder/recorder.py --v9 --baud 921600`. `analyzer.py` scales its data as
   5 V when full scale is 3.0 V, so voltages read 5/3 too high; frequencies are correct.
-
-## Analysis checks
-
-These are in `tests/analysis/` and use the scripts in [`analysis/`](../analysis/README.md).
-
-| Script | What it does |
-|---|---|
-| `test_simple_analyser.py`, `test_filter.py` | Check the filters on synthetic signals; each prints `ok` |
-| `qc.py` | Scores a recording PASS/FAIL against [docs/TESTING.md](../docs/TESTING.md) |
-| `baseline.py` | Runs `analyzer.py` and `analyzer_v2.py` over the public datasets in `data/EEG_Dataset` (needs `mne` and `pyarrow`) |
