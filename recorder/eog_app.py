@@ -29,6 +29,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import butter, sosfilt
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "analysis"))
 from analyzer import mains_alias_freqs
 
 PORT = next((a for a in sys.argv[1:] if not a.startswith("--")), "/dev/ttyUSB0")

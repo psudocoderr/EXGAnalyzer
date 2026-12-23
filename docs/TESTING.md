@@ -8,8 +8,8 @@ while the hardware is still 90% hum.
 Every recording is scored with:
 
 ```bash
-python analysis/qc.py data/v8/<test-id>/*.csv            # timing, clipping, hum, rms, channel corr
-python analysis/qc.py data/v8/T3a/*.csv --blocks 30      # + alpha eyes-closed/open ratio
+python tests/analysis/qc.py data/v8/<test-id>/*.csv            # timing, clipping, hum, rms, channel corr
+python tests/analysis/qc.py data/v8/T3a/*.csv --blocks 30      # + alpha eyes-closed/open ratio
 ```
 
 ## Rules for every recording

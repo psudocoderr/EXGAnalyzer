@@ -1,6 +1,10 @@
 """python test_simple_analyser.py -- drift and 50 Hz must go, a 10 Hz rhythm must stay."""
+import sys
+from pathlib import Path
+
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analysis"))
 from simple_analyser import fft, filter_signal
 
 fs = 250
