@@ -59,6 +59,15 @@ Also saves a JSON summary with the band powers and every artifact it found.
 
 ![Analyser v2 output](../images/example_analyzer_v2.png)
 
+## Comparing the two analysers
+
+```bash
+python analysis/baseline.py
+```
+
+Runs `analyzer.py` and `analyzer_v2.py` over the public datasets in `data/EEG_Dataset` and saves the plots and a
+summary table there. The datasets are not in the repo. Needs `mne` and `pyarrow`.
+
 ## About the examples
 
 All three plots show the same minute of eyes-closed EEG (electrode Oz), with the expected alpha peak near

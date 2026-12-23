@@ -6,8 +6,8 @@ Scores recordings against the pass criteria in docs/TESTING.md.
 Works on any recorder.py CSV (1-4 channels). ADC scaling comes from <csv>.cfg if present.
 
 Usage:
-    python tests/analysis/qc.py data/v8/T0/*.csv
-    python tests/analysis/qc.py session.csv --blocks 30     # eyes open/closed alternating every 30 s, starting open
+    python scripts/qc.py data/v8/T0/*.csv
+    python scripts/qc.py session.csv --blocks 30     # eyes open/closed alternating every 30 s, starting open
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import welch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analysis"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "analysis"))
 from analyzer import adc_scale, filter_signal, mains_alias_freqs
 
 # Pass thresholds -- starting points, tighten once the noise floor (T0) is known.
