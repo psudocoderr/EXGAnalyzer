@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-analyzer.py -- offline EEG analysis for EXGAnalyzer recordings (CSV) and EDF files.
+analyzer_v2.py -- offline EEG analysis for EXGAnalyzer recordings (CSV) and EDF files.
 
 Pipeline (each step is explained where it is implemented):
   1. Load      CSV from recorder.py (elapsed_s, raw ADC value) or an EDF file.
@@ -15,8 +15,8 @@ Pipeline (each step is explained where it is implemented):
   7. Output    One PNG with five panels + a JSON summary next to it.
 
 Usage:
-    python analyzer.py --file ../data/v7.5/eeg_session_20260908_143012.csv --fs 250
-    python analyzer.py --file S001R02.edf --channel O1 --reference average --ica
+    python analyzer_v2.py --file ../data/v7.5/eeg_session_20260908_143012.csv --fs 250
+    python analyzer_v2.py --file S001R02.edf --channel O1 --reference average --ica
 """
 
 from __future__ import annotations
