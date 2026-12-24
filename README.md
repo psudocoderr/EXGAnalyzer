@@ -22,8 +22,8 @@ This branch holds only this version. The main project, with the full guide and t
 | ADS1015 VDD, GND | ESP32 3V3, GND |
 | ADS1015 ADDR | GND (address 0x48) |
 | ADS1015 SDA / SCL / ALERT-RDY | GPIO5 / GPIO6 / GPIO4 |
-| Pill VCC, GND | 5 V (VIN), GND |
-| Pill OUT | AIN0, through a 1 kΩ / 2.2 kΩ divider when the Pill runs on 5 V |
+| Pill VCC, GND | 3.3 V (VIN), GND |
+| Pill OUT | AIN0 |
 | 3V3 through a 10 kΩ / 10 kΩ divider (1.65 V) | AIN1 |
 
 > **On a NodeMCU-32S or other classic ESP32, change the pins before flashing.** GPIO6 belongs to the flash chip
