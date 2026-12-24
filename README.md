@@ -261,6 +261,7 @@ Band powers are from `analyzer_v2.py`, with the artifact windows left out.
 | branch `multichannel-v8` | Two channels on ESP32 |
 | branch `multichannel-v9` | Three channels on ESP32 |
 | branch `uno-r4` | Single channel on Arduino UNO R4 (14 bit, 5 V) |
+| branch `nodemcu32s-eeg-serial-nofilters` | Single channel on ESP32 with an external ADS1015 ADC, unfiltered |
 | branch `esp32-test` | ADC + BioAmp diagnostic sketch |
 | branch `web/esp32-exg-ap-dashboard` | Self-hosted WiFi AP with a browser dashboard |
 
