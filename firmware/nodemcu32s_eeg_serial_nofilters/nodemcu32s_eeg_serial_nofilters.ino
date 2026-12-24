@@ -11,7 +11,7 @@
  * will crash: change SDA_PIN / SCL_PIN there (GPIO25 / 26 on the NodeMCU-32S).
  *
  * Serial (115200 baud): "idx,mv\n" at about 254 Hz (3300 SPS / 13).
- * Record with the recorder.py in this folder.
+ * Record with recorder/recorder.py.
  */
 
 #include <Wire.h>

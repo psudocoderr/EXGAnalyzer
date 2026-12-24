@@ -2,14 +2,17 @@
 """
 recorder.py
 
-Dumb capture: connects to the nRF52840's serial stream (one value per
-line) and writes every sample straight to a CSV, with no filtering or
-plotting. Pair with analyzer.py, which replays the CSV afterward and
+Dumb capture: connects to the board's serial stream and writes every
+sample straight to a CSV, with no filtering or plotting. Accepts one value
+per line, or "idx,mv" lines (nodemcu32s_eeg_serial_nofilters: ADS1015,
+~253.8 Hz); with an index the timeline comes from the device's sample
+counter, and dropped lines show up as gaps. Pair with analyzer.py, which replays the CSV afterward and
 does the actual filtering/FFT analysis.
 
 Usage:
     python recorder.py --port /dev/ttyACM0 --duration 30
     python recorder.py --port /dev/ttyACM0 --duration 30 --csv session.csv
+    python recorder.py --port /dev/ttyUSB0 --adc adc12   # older plain sketches (raw 12-bit counts)
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ def read_v9_frames(ser: serial.Serial, duration_s: float) -> tuple[str, list[tup
 
 def record(port: str, baud: int, duration_s: float, csv_path: Path, v9: bool = False,
            adc: str | None = None) -> None:
+    csv_path.parent.mkdir(parents=True, exist_ok=True)  # before recording, so a missing folder can't lose a session
     ser = serial.Serial(port, baud, timeout=1.0)
     ser.reset_input_buffer()
 
@@ -72,8 +76,10 @@ def record(port: str, baud: int, duration_s: float, csv_path: Path, v9: bool = F
         print(f"Recorded {len(rows)} samples to {csv_path.resolve()}")
         return
 
-    rows: list[tuple[float, float]] = []
-    start_time: float | None = None
+    ser.readline()  # drop the partial line we joined mid-way through
+    pc_t: list[float] = []
+    idx: list[float] = []
+    values: list[float] = []
     deadline = time.time() + duration_s
 
     while time.time() < deadline:
@@ -81,22 +87,32 @@ def record(port: str, baud: int, duration_s: float, csv_path: Path, v9: bool = F
         if not line:
             continue
         try:
-            value = float(line.split(",")[0])
+            vals = [float(v) for v in line.split(",")]
         except ValueError:
             print(f"Ignoring invalid line: {line}")
             continue
-
-        now = time.time()
-        if start_time is None:
-            start_time = now
-        rows.append((now - start_time, value))
+        if len(vals) == 2:  # "idx,mv"
+            idx.append(vals[0])
+        pc_t.append(time.time())
+        values.append(vals[-1])
         print(line)
 
     ser.close()
 
-    if not rows:
+    if len(values) < 2:
         print("[Error] No samples recorded.")
         sys.exit(1)
+
+    if len(idx) == len(values):
+        # Device clock: PC arrival times jitter with USB buffering, the sample counter doesn't.
+        # fs comes from counter span / wall-clock span, so the ADS1015's +-10% oscillator is measured, not assumed.
+        span = idx[-1] - idx[0]
+        fs = span / (pc_t[-1] - pc_t[0])
+        elapsed = [(i - idx[0]) / fs for i in idx]
+        print(f"Device rate {fs:.2f} Hz, {int(span) + 1 - len(idx)} samples dropped")
+    else:
+        elapsed = [t - pc_t[0] for t in pc_t]
+    rows = list(zip(elapsed, values))
 
     with open(csv_path, "w", newline="") as f:
         writer = csv.writer(f)
@@ -106,10 +122,10 @@ def record(port: str, baud: int, duration_s: float, csv_path: Path, v9: bool = F
         csv_path.with_suffix(".cfg").write_text(f"S:CFG:{adc}\n")  # same sidecar the v9 header produces
 
     print(f"Recorded {len(rows)} samples to {csv_path.resolve()}")
-    print(f"Analyze it with:\n  python analyzer.py --csv {csv_path}")
+    print(f"Analyze it with:\n  python recorder/analyzer.py --csv {csv_path}")
 
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "v7.5"
+DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "ads1015"
 
 
 def main() -> None:
@@ -121,8 +137,10 @@ def main() -> None:
                          help="Output CSV path (default: timestamped filename under data/)")
     parser.add_argument("--v9", action="store_true",
                         help="v9 framed protocol (e.g. BioSignal-Recorder-unor4); use with --baud 921600")
-    parser.add_argument("--adc", default=None, choices=["adc12", "adc14"],
-                        help="ADC scaling for plain single-channel sketches (R4 single channel: adc14)")
+    parser.add_argument("--adc", default="ads1015_diff", choices=["ads1015_diff", "ads1015_se", "adc12", "adc14"],
+                        help="Scaling for plain single-channel sketches: ads1015_diff/_se = mV from "
+                             "nodemcu32s_eeg_serial_nofilters (USE_DIFFERENTIAL 1/0), adc12 = ESP32 counts, "
+                             "adc14 = UNO R4 counts")
     args = parser.parse_args()
 
     if args.csv is not None:
